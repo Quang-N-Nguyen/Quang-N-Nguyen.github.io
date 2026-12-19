@@ -3,843 +3,1232 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Where Should Extra Verification Slots Go? — Depth vs. Branching in Speculative Decoding</title>
-<meta name="description" content="A conceptual look at spending a fixed speculative-decoding verification budget on deeper draft chains versus backup branches across tasks, small trained drafters, and concurrent GPU serving.">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f766e'/%3E%3Ccircle cx='9' cy='16' r='3' fill='%23ffffff'/%3E%3Ccircle cx='23' cy='9' r='3' fill='%23ffffff'/%3E%3Ccircle cx='23' cy='23' r='3' fill='%23fb923c'/%3E%3Cpath d='M12 15 L20 10 M12 17 L20 22' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+<title>Depth vs. Branching in Speculative Decoding: Where Extra Verification Slots Actually Pay Off</title>
+<meta name="description" content="Holding target and drafter weights fixed on Qwen3-8B, we isolate draft depth from backup branching across tasks, a 68M drafter trained from scratch, and concurrent GPU serving.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23118659'/%3E%3Ccircle cx='9' cy='16' r='3' fill='%23ffffff'/%3E%3Ccircle cx='23' cy='9' r='3' fill='%23ffffff'/%3E%3Ccircle cx='23' cy='23' r='3' fill='%23f59e0b'/%3E%3Cpath d='M12 15 L20 10 M12 17 L20 22' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,600;12..96,700&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Source+Sans+3:ital,wght@0,300;0,400;0,600;0,700;1,400&display=swap">
 <style>
-:root{
-  --bg:#f4f6f5; --surface:#ffffff; --surface-2:#ebf0ee; --ink:#14211e; --muted:#526561; --line:#d2dcd8;
-  --accent:#0f766e; --accent-soft:#d9efec; --depth:#1d4ed8; --depth-soft:#dbeafe;
-  --branch:#c2410c; --branch-soft:#ffedd5; --warn:#b45309; --warn-soft:#fef3c7;
-  --display:"Bricolage Grotesque", "Helvetica Neue", Arial, sans-serif;
-  --body:"IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
-  --mono:"IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
-}
-@media (prefers-color-scheme: dark){ :root:not([data-theme="light"]){
-  --bg:#0e1513; --surface:#151f1d; --surface-2:#1b2825; --ink:#e4edea; --muted:#93a7a2; --line:#273530;
-  --accent:#34d1bd; --accent-soft:#14332e; --depth:#60a5fa; --depth-soft:#172a47;
-  --branch:#fb923c; --branch-soft:#3d2415; --warn:#fbbf24; --warn-soft:#3b2d12; color-scheme:dark;
-}}
-:root[data-theme="dark"]{
-  --bg:#0e1513; --surface:#151f1d; --surface-2:#1b2825; --ink:#e4edea; --muted:#93a7a2; --line:#273530;
-  --accent:#34d1bd; --accent-soft:#14332e; --depth:#60a5fa; --depth-soft:#172a47;
-  --branch:#fb923c; --branch-soft:#3d2415; --warn:#fbbf24; --warn-soft:#3b2d12; color-scheme:dark;
+:root {
+  --text: #333333;
+  --ink: #222222;
+  --muted: #555555;
+  --accent: #2e996a;
+  --accent-hover: #8fc8a9;
+  --accent-bg: #dbece2;
+  --title-bg: #f3f9f5;
+  --green: #118659;
+  --blue: #2563eb;
+  --orange: #c2410c;
+  --orange-bg: #ffedd5;
+  --amber: #b45309;
+  --amber-bg: #fef3c7;
+  --rule: rgba(0, 0, 0, 0.1);
+  --font-sans: 'Source Sans 3', -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
-*{box-sizing:border-box}
-html{scroll-behavior:smooth}
-body{
-  margin:0; background:var(--bg); color:var(--ink); font:16.5px/1.7 var(--body);
-  padding-left:max(18px, env(safe-area-inset-left, 0px));
-  padding-right:max(18px, env(safe-area-inset-right, 0px));
-  padding-bottom:72px;
-  -webkit-font-smoothing:antialiased;
+* { box-sizing: border-box; }
+html {
+  font-family: var(--font-sans);
+  color: var(--text);
+  background: #ffffff;
+  -webkit-font-smoothing: antialiased;
+  scroll-behavior: smooth;
 }
-a{color:var(--accent); text-underline-offset:3px}
-a:focus-visible, button:focus-visible, input:focus-visible{outline:2px solid var(--accent); outline-offset:2px}
-h1,h2,h3{font-family:var(--display); letter-spacing:-0.015em; margin:0; text-wrap:balance}
-p{margin:0}
-code{font-family:var(--mono); font-size:0.88em; background:var(--surface-2); padding:2px 6px; border-radius:4px; white-space:nowrap}
+body { margin: 0; font-size: 17px; line-height: 1.58; }
+@media (min-width: 1024px) { body { font-size: 18px; } }
 
-.page{max-width:1020px; margin:0 auto}
-.prose{max-width:700px; margin:0 auto}
-.wide{max-width:960px; margin:0 auto}
+.col {
+  width: 100%;
+  max-width: 808px;
+  margin: 0 auto;
+  padding-left: 24px;
+  padding-right: 24px;
+}
 
-/* Top nav */
-nav.top{
-  max-width:960px; margin:0 auto; padding:26px 0 18px;
-  display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;
-  border-bottom:1px solid var(--line);
+a {
+  color: var(--green);
+  text-decoration: underline 1px var(--accent-hover);
+  text-underline-offset: 3px;
 }
-.brand{font:700 18px/1 var(--display); color:var(--ink); text-decoration:none; letter-spacing:-0.01em}
-.nav-links{display:flex; align-items:center; gap:16px; flex-wrap:wrap; font-size:14px}
-.nav-links a{text-decoration:none; font-weight:500}
-.nav-links a:hover{text-decoration:underline}
-.theme-btn{
-  font:500 13px var(--mono); background:var(--surface); color:var(--ink);
-  border:1px solid var(--line); border-radius:4px; padding:5px 10px; cursor:pointer;
+a:hover { color: var(--accent-hover); }
+a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
 }
-.theme-btn:hover{border-color:var(--accent); color:var(--accent)}
 
-/* Hero */
-header.hero{max-width:700px; margin:48px auto 36px; display:grid; gap:16px}
-.kicker{font:500 12px/1.2 var(--mono); letter-spacing:.09em; text-transform:uppercase; color:var(--accent)}
-h1{font-size:clamp(32px, 5vw, 48px); line-height:1.08}
-.subtitle{font-size:19px; line-height:1.5; color:var(--muted)}
-.meta{
-  display:flex; flex-wrap:wrap; gap:8px 18px; padding-top:8px;
-  font-size:13.5px; color:var(--muted); border-top:1px solid var(--line);
+code, pre { font-family: var(--font-mono); }
+p code, li code, td code, figcaption code {
+  padding: 1px 5px;
+  font-size: 0.84em;
+  color: var(--ink);
+  background: #f1f3f6;
+  border-radius: 4px;
+  white-space: nowrap;
 }
-.meta strong{color:var(--ink); font-weight:500}
 
-/* Article flow */
-article{display:grid; gap:26px}
-section.block{display:grid; gap:18px}
-section.block h2{
-  font-size:clamp(24px, 3vw, 29px); line-height:1.2;
-  margin-top:22px; padding-top:22px; border-top:1px solid var(--line);
+/* Site top strip */
+nav.site-nav {
+  background: var(--title-bg);
+  border-bottom: 1px solid rgba(17, 134, 89, 0.12);
 }
-section.block.first h2{margin-top:6px; padding-top:0; border-top:0}
-.prose p + p{margin-top:14px}
-.prose ul, .prose ol{margin:4px 0 0; padding-left:22px; display:grid; gap:10px}
-.prose li strong{font-weight:600}
+nav.site-nav .col {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  padding-top: 14px;
+  padding-bottom: 14px;
+  font-size: 15px;
+}
+nav.site-nav .site-name {
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+}
+nav.site-nav .nav-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+nav.site-nav .nav-links a { text-decoration: none; font-weight: 400; color: var(--text); }
+nav.site-nav .nav-links a:hover { color: var(--green); }
 
-.callout{
-  background:var(--surface); border:1px solid var(--line); border-left:3px solid var(--accent);
-  border-radius:6px; padding:16px 18px; display:grid; gap:6px; font-size:15.5px;
+/* Title band (Distill / rikiyat aesthetic) */
+header.title-band {
+  background: var(--title-bg);
+  padding: 44px 0 36px;
 }
-.callout .cl-title{font:600 13px var(--mono); letter-spacing:.05em; text-transform:uppercase; color:var(--accent)}
+header.title-band .title-kicker {
+  margin: 0 0 6px;
+  font-size: 20px;
+  font-weight: 400;
+  color: var(--green);
+  letter-spacing: -0.005em;
+}
+header.title-band h1 {
+  margin: 0 0 14px;
+  font-size: clamp(32px, 4.4vw, 44px);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+header.title-band .lede {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 300;
+  line-height: 1.42;
+  color: var(--muted);
+}
 
-/* Equation card */
-.eq-card{
-  background:var(--surface); border:1px solid var(--line); border-radius:6px;
-  padding:18px 20px; display:grid; gap:10px; text-align:center;
+/* Academic 3-column byline */
+.post-byline {
+  border-bottom: 1px solid var(--rule);
+  padding: 22px 0;
+  font-size: 15px;
+  line-height: 1.65;
 }
-.eq-line{
-  font:500 clamp(14px, 2vw, 17px)/1.5 var(--mono); color:var(--ink);
-  display:flex; justify-content:center; align-items:center; flex-wrap:wrap; gap:10px;
+.byline-grid {
+  display: grid;
+  grid-template-columns: 1.15fr 1.05fr 0.9fr;
+  column-gap: 16px;
+  row-gap: 14px;
 }
-.eq-term{display:inline-flex; flex-direction:column; align-items:center; gap:2px; padding:4px 10px; border-radius:4px}
-.eq-term.t-gain{background:var(--accent-soft); color:var(--accent)}
-.eq-term.t-tax{background:var(--branch-soft); color:var(--branch)}
-.eq-term small{font:500 11px var(--body); color:var(--muted)}
-.eq-note{font-size:13.5px; color:var(--muted)}
+.post-byline h3 {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink);
+}
+.post-byline p { margin: 0; }
+.post-byline a { text-decoration: none; }
+.post-byline a:hover { text-decoration: underline; }
+.byline-links { display: flex; flex-wrap: wrap; gap: 6px 12px; margin-top: 2px; }
 
-/* Interactive widget shell */
-.widget{
-  background:var(--surface); border:1px solid var(--line); border-radius:8px;
-  padding:20px 22px; display:grid; gap:16px;
-}
-.w-head{
-  display:flex; justify-content:space-between; align-items:flex-start; flex-wrap:wrap; gap:12px;
-  border-bottom:1px solid var(--line); padding-bottom:12px;
-}
-.w-title{display:grid; gap:3px}
-.w-title .tag{font:500 11.5px var(--mono); letter-spacing:.07em; text-transform:uppercase; color:var(--accent)}
-.w-title h3{font-size:20px; line-height:1.25}
-.tabs{display:inline-flex; gap:4px; background:var(--surface-2); padding:3px; border-radius:6px; border:1px solid var(--line)}
-.tab{
-  font:500 13px var(--body); border:0; background:transparent; color:var(--muted);
-  padding:6px 12px; border-radius:4px; cursor:pointer;
-}
-.tab[aria-pressed="true"]{background:var(--surface); color:var(--ink); box-shadow:0 1px 2px rgba(0,0,0,.08)}
-.w-cap{font-size:13.5px; color:var(--muted); line-height:1.5}
+/* Article body */
+article { padding: 34px 0 72px; }
+article p { margin: 0 0 18px; }
+article ul, article ol { margin: 0 0 20px; padding-left: 24px; }
+article li { margin-bottom: 8px; }
 
-/* Widget 1: Chain vs Tree playground */
-.ctrl-row{
-  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px;
-  background:var(--surface-2); padding:12px 14px; border-radius:6px; font-size:14px;
+/* Light headings with mint rule (rikiyat signature) */
+article h2 {
+  margin: 52px 0 18px;
+  font-size: 28px;
+  font-weight: 300;
+  line-height: 1.2;
+  color: var(--ink);
+  border-bottom: 2px solid var(--accent-bg);
+  padding-bottom: 10px;
 }
-.slider-wrap{display:flex; align-items:center; gap:10px; flex-wrap:wrap}
-.slider-wrap input[type="range"]{accent-color:var(--accent); width:170px; cursor:pointer}
-.pill-num{font:600 13px var(--mono); color:var(--accent); background:var(--surface); padding:2px 8px; border-radius:999px; border:1px solid var(--line)}
-.compare-grid{display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:16px}
-.pane{border:1px solid var(--line); border-radius:6px; padding:14px; display:grid; gap:10px; align-content:start; background:var(--bg)}
-.pane-top{display:flex; justify-content:space-between; align-items:baseline; gap:8px}
-.pane-top b{font:600 15px var(--display)}
-.badge{font:500 12px var(--mono); padding:2px 8px; border-radius:999px}
-.badge.good{background:var(--accent-soft); color:var(--accent)}
-.badge.warn{background:var(--branch-soft); color:var(--branch)}
-.tok-viz svg{display:block; width:100%; height:auto}
-.pane-foot{font-size:13.5px; color:var(--muted); line-height:1.45}
-
-/* Widget 2: Diverging Shapley chart */
-.shapley-list{display:grid; gap:14px}
-.s-row{display:grid; grid-template-columns:198px minmax(0,1fr) 115px; gap:12px; align-items:center}
-.s-lbl{display:grid; gap:2px}
-.s-lbl b{font:600 14.5px var(--body)}
-.s-lbl span{font:400 12px var(--mono); color:var(--muted)}
-.div-track{
-  position:relative; height:28px; background:var(--bg); border:1px solid var(--line); border-radius:4px; overflow:hidden;
+@media (min-width: 1024px) { article h2 { font-size: 34px; } }
+article h3 {
+  margin: 32px 0 12px;
+  font-size: 22px;
+  font-weight: 400;
+  line-height: 1.25;
+  color: var(--ink);
 }
-.zero-line{position:absolute; top:0; bottom:0; width:1.5px; background:var(--muted); z-index:2}
-.seg{
-  position:absolute; top:3px; bottom:3px; border-radius:2px;
-  display:flex; align-items:center; justify-content:center;
-  font:600 11.5px var(--mono); color:#fff; white-space:nowrap; overflow:hidden;
-  transition:left .25s ease, width .25s ease;
+
+/* Experiment headers */
+.exp-head { margin: 42px 0 14px; }
+.exp-num {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--green);
 }
-.seg.depth{background:var(--depth)}
-.seg.branch{background:var(--branch)}
-.seg.neg{background:var(--warn)}
-.s-val{font:500 12.5px var(--mono); text-align:right; color:var(--muted); font-variant-numeric:tabular-nums}
-.s-val strong{color:var(--ink)}
-.legend{display:flex; gap:18px; flex-wrap:wrap; font-size:13px; color:var(--muted)}
-.legend span{display:inline-flex; align-items:center; gap:6px}
-.swatch{width:11px; height:11px; border-radius:2px; display:inline-block}
-
-/* Compact numbers strip */
-.stat-strip{display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:12px}
-.stat-box{background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:14px 16px; display:grid; gap:4px}
-.stat-box b{font:700 28px/1.1 var(--display); color:var(--accent); font-variant-numeric:tabular-nums}
-.stat-box span{font-size:13.5px; color:var(--muted); line-height:1.35}
-
-/* Widget 3: Concurrency crossover */
-.conc-grid{display:grid; grid-template-columns:minmax(0,7fr) minmax(0,5fr); gap:18px; align-items:start}
-.bars-card{display:grid; gap:14px}
-.b-group{display:grid; gap:6px}
-.b-ghead{display:flex; justify-content:space-between; font-size:13.5px}
-.b-ghead b{font-weight:600}
-.b-ghead span{font:500 12px var(--mono); color:var(--muted)}
-.b-line{display:grid; grid-template-columns:86px minmax(0,1fr) 84px; gap:8px; align-items:center; font-size:13px}
-.b-track{height:16px; background:var(--bg); border-radius:3px; overflow:hidden; border:1px solid var(--line)}
-.b-fill{height:100%; border-radius:2px; transition:width .28s ease}
-.b-fill.ar{background:var(--muted); opacity:.45}
-.b-fill.c15{background:var(--depth)}
-.b-fill.c31{background:#6366f1}
-.b-fill.t31{background:var(--branch)}
-.b-num{font:500 12.5px var(--mono); text-align:right; font-variant-numeric:tabular-nums}
-.b-num.win{color:var(--accent); font-weight:600}
-.hw-note{background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:14px 16px; display:grid; gap:10px; font-size:14px}
-.hw-note h4{font:600 15px var(--display); margin:0}
-.batch-math{font:500 12.5px/1.6 var(--mono); background:var(--surface); border:1px solid var(--line); border-radius:4px; padding:10px 12px}
-
-/* Rules list */
-.rules{display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:14px}
-.rule{background:var(--surface); border:1px solid var(--line); border-radius:6px; padding:16px; display:grid; gap:6px; align-content:start}
-.rule .r-n{font:600 12px var(--mono); color:var(--accent)}
-.rule h3{font-size:17px; line-height:1.25}
-.rule p{font-size:14.5px; color:var(--muted); line-height:1.5}
-
-footer{
-  max-width:960px; margin:56px auto 0; padding-top:20px; border-top:1px solid var(--line);
-  display:flex; justify-content:space-between; flex-wrap:wrap; gap:12px 24px;
-  font-size:13.5px; color:var(--muted);
+.exp-head h3 {
+  margin: 2px 0 0;
+  font-size: 21px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink);
 }
-footer .f-links{display:flex; gap:16px; flex-wrap:wrap}
 
-@media (max-width: 820px){
-  .compare-grid, .conc-grid, .rules, .stat-strip{grid-template-columns:minmax(0,1fr)}
-  .s-row{grid-template-columns:minmax(0,1fr); gap:6px}
-  .s-val{text-align:left}
+/* TL;DR & takeaway boxes */
+.tldr {
+  margin: 0 0 28px;
+  padding: 18px 22px;
+  background: var(--title-bg);
+  border-left: 4px solid var(--accent);
+  border-radius: 0 8px 8px 0;
+}
+.tldr-label {
+  display: block;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--green);
+  margin-bottom: 8px;
+}
+.tldr p:last-child { margin-bottom: 0; }
+
+.block-takeaway {
+  margin: 20px 0 26px;
+  padding: 14px 18px;
+  border: 2px solid var(--accent);
+  background: var(--accent-bg);
+  border-radius: 10px;
+  color: var(--ink);
+}
+.block-takeaway p:last-child { margin-bottom: 0; }
+
+.block-note {
+  margin: 18px 0 24px;
+  padding: 14px 18px;
+  border: 1px solid #dddddd;
+  background: #f7f8f8;
+  border-radius: 10px;
+}
+.block-note p:last-child { margin-bottom: 0; }
+
+/* 3-card hero summary strip (mirroring Read / Fix / Improve) */
+.summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin: 24px 0 34px;
+}
+.s-card {
+  border: 1px solid #d5e6dc;
+  background: #ffffff;
+  border-radius: 10px;
+  padding: 16px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.s-card .s-kicker {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--green);
+}
+.s-card .s-q {
+  font-size: 15px;
+  line-height: 1.38;
+  color: var(--text);
+  margin: 0;
+}
+.s-card .s-big {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  margin-top: auto;
+  padding-top: 6px;
+  border-top: 1px solid #edf3ef;
+}
+.s-card .s-sub {
+  font-size: 14px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+/* Collapsible Setup drawers (rikiyat signature) */
+details.setup {
+  margin: 6px 0 24px;
+  border: 1px solid #d7e7dd;
+  border-radius: 10px;
+  background: #f9fcfa;
+}
+details.setup > summary {
+  padding: 10px 16px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--green);
+  cursor: pointer;
+  list-style: none;
+}
+details.setup > summary::-webkit-details-marker { display: none; }
+details.setup > summary::before { content: "\25B8\00a0"; }
+details.setup[open] > summary::before { content: "\25BE\00a0"; }
+details.setup > summary:hover { color: var(--accent); }
+.setup-body {
+  padding: 2px 18px 14px;
+  font-size: 15.5px;
+  line-height: 1.52;
+}
+.setup-body ul { margin: 4px 0 0; padding-left: 20px; }
+.setup-body li { margin-bottom: 5px; }
+
+/* Figures & interactive frames inside the 760px column */
+figure.fig {
+  margin: 24px 0 28px;
+}
+.fig-frame {
+  border: 1px solid #d8e5de;
+  border-radius: 10px;
+  background: #ffffff;
+  padding: 18px 20px;
+}
+figcaption {
+  max-width: 720px;
+  margin: 10px auto 0;
+  font-size: 15.5px;
+  line-height: 1.48;
+  color: var(--text);
+  text-align: center;
+}
+figcaption b { color: var(--ink); }
+
+.fig-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #edf2ef;
+}
+.fig-top .fig-h {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  background: #f1f5f3;
+  border: 1px solid #d6e2dc;
+  border-radius: 6px;
+}
+.tab {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  font-weight: 600;
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.tab[aria-pressed="true"] {
+  background: #ffffff;
+  color: var(--green);
+  box-shadow: 0 1px 2px rgba(0,0,0,0.08);
+}
+
+/* Interactive Shapley diverging chart */
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  font-size: 14px;
+  color: var(--text);
+  margin-bottom: 12px;
+}
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.sw { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
+.sh-list { display: grid; gap: 12px; }
+.sh-row {
+  display: grid;
+  grid-template-columns: 185px minmax(0, 1fr) 118px;
+  gap: 12px;
+  align-items: center;
+}
+.sh-name b { display: block; font-size: 15.5px; color: var(--ink); }
+.sh-name span { font-family: var(--font-mono); font-size: 12.5px; color: var(--muted); }
+.sh-track {
+  position: relative;
+  height: 28px;
+  background: #f5f7f6;
+  border: 1px solid #dce5e0;
+  border-radius: 4px;
+  overflow: hidden;
+}
+.sh-zero { position: absolute; top: 0; bottom: 0; width: 1.5px; background: #666666; z-index: 2; }
+.sh-seg {
+  position: absolute; top: 3px; bottom: 3px; border-radius: 2px;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; color: #ffffff;
+  white-space: nowrap; overflow: hidden;
+  transition: left .22s ease, width .22s ease;
+}
+.sh-seg.d { background: var(--blue); }
+.sh-seg.b { background: var(--orange); }
+.sh-seg.n { background: var(--amber); }
+.sh-nums {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  text-align: right;
+  line-height: 1.35;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Interactive 5-slot Chain vs Tree simulator */
+.ctrl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  background: #f5f9f7;
+  border: 1px solid #dce9e1;
+  border-radius: 6px;
+  font-size: 15px;
+}
+.ctrl-bar label { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ctrl-bar input[type="range"] { width: 155px; accent-color: var(--green); cursor: pointer; }
+.pill {
+  display: inline-block;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-bg);
+  color: var(--green);
+}
+.pill.orange { background: var(--orange-bg); color: var(--orange); }
+.sim-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.sim-pane {
+  border: 1px solid #e2e8e5;
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: #fbfcfb;
+  display: grid;
+  gap: 8px;
+  align-content: start;
+}
+.sim-pane-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.sim-pane-top b { font-size: 15px; color: var(--ink); }
+.sim-pane svg { display: block; width: 100%; height: auto; }
+.sim-pane p { margin: 0; font-size: 14.5px; line-height: 1.45; color: var(--text); }
+
+/* Clean editorial data tables (rikiyat style) */
+.tbl-wrap {
+  margin: 18px 0 24px;
+  overflow-x: auto;
+}
+table.data {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15.5px;
+  font-variant-numeric: tabular-nums;
+}
+table.data th, table.data td {
+  padding: 8px 12px;
+  text-align: right;
+  border-bottom: 1px solid #e4e9e6;
+  white-space: nowrap;
+}
+table.data th:first-child, table.data td:first-child { text-align: left; }
+table.data thead th {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  border-bottom: 2px solid #cbd9d1;
+  background: #f9fcfa;
+}
+table.data tr.hl td { background: var(--title-bg); font-weight: 600; }
+table.data tr.subhead td {
+  background: #f5f7f6;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--green);
+  text-align: left;
+  padding-top: 7px;
+  padding-bottom: 7px;
+}
+
+/* Interactive GPU crossover bars */
+.conc-bars { display: grid; gap: 14px; }
+.cg { display: grid; gap: 6px; }
+.cg-h { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-size: 15px; }
+.cg-h b { color: var(--ink); }
+.cg-h span { font-family: var(--font-mono); font-size: 12.5px; color: var(--green); font-weight: 600; }
+.cb-row {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) 92px;
+  gap: 10px;
+  align-items: center;
+  font-size: 14.5px;
+}
+.cb-track {
+  height: 16px;
+  background: #f1f4f2;
+  border: 1px solid #dde4e0;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.cb-fill { height: 100%; border-radius: 2px; transition: width .24s ease; }
+.cb-fill.ar { background: #9ca3af; }
+.cb-fill.c15 { background: var(--blue); }
+.cb-fill.c31 { background: #6366f1; }
+.cb-fill.t31 { background: var(--green); }
+.cb-val { font-family: var(--font-mono); font-size: 13px; text-align: right; color: var(--text); }
+.cb-val.win { color: var(--green); font-weight: 600; }
+.conc-explain {
+  margin-top: 14px;
+  padding: 12px 14px;
+  background: #f7faf8;
+  border: 1px solid #dce8e1;
+  border-radius: 6px;
+  font-size: 15px;
+  line-height: 1.5;
+}
+
+/* Common Questions */
+.qa { margin: 16px 0 22px; }
+.qa p strong.q { color: var(--ink); font-weight: 700; }
+
+/* Citation box with Copy button */
+.cite-box {
+  position: relative;
+  margin: 12px 0 20px;
+  padding: 14px 72px 14px 16px;
+  background: #f6f8f7;
+  border: 1px solid #dde4e0;
+  border-radius: 8px;
+  font-size: 14.5px;
+  line-height: 1.5;
+  overflow-x: auto;
+}
+.cite-box pre { margin: 0; font-size: 13.5px; line-height: 1.5; }
+.copy-btn {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 5px;
+  border: 1px solid #c5d9ce;
+  background: #ffffff;
+  color: var(--green);
+  cursor: pointer;
+}
+.copy-btn:hover { background: var(--accent-bg); }
+
+footer.post-footer {
+  border-top: 1px solid var(--rule);
+  padding: 24px 0 42px;
+  font-size: 15px;
+  color: var(--muted);
+}
+footer.post-footer .col {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+}
+
+@media (max-width: 720px) {
+  .byline-grid, .summary-strip, .sim-grid { grid-template-columns: 1fr; }
+  .sh-row { grid-template-columns: 1fr; gap: 4px; }
+  .sh-nums { text-align: left; }
 }
 </style>
 </head>
 <body>
 
-<nav class="top" aria-label="Site navigation">
-  <a class="brand" href="https://quang-n-nguyen.github.io/inference-optimization">Golem &amp; Compact</a>
-  <div class="nav-links">
-    <a href="https://github.com/einnuian/inference-optimization" target="_blank" rel="noopener">Code</a>
-    <a href="https://github.com/einnuian/inference-optimization/blob/main/deliverables/Team34_HPML_Final_Report.pdf" target="_blank" rel="noopener">Paper (PDF)</a>
-    <a href="https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines" target="_blank" rel="noopener">W&amp;B</a>
-    <a href="https://quang-n-nguyen.github.io/swarmscope">SwarmScope</a>
-    <button class="theme-btn" id="themeBtn" type="button" aria-label="Toggle color theme">Theme</button>
+<nav class="site-nav" aria-label="Site navigation">
+  <div class="col">
+    <a class="site-name" href="https://quang-n-nguyen.github.io/inference-optimization">Quang Nguyen</a>
+    <div class="nav-links">
+      <a href="https://github.com/einnuian/inference-optimization" target="_blank" rel="noopener">Code</a>
+      <a href="https://github.com/einnuian/inference-optimization/blob/main/deliverables/Team34_HPML_Final_Report.pdf" target="_blank" rel="noopener">Paper (PDF)</a>
+      <a href="https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines" target="_blank" rel="noopener">W&amp;B</a>
+      <a href="https://quang-n-nguyen.github.io/swarmscope">SwarmScope</a>
+    </div>
   </div>
 </nav>
 
-<main class="page">
-  <header class="hero">
-    <span class="kicker">Research Note · LLM Inference Systems</span>
-    <h1>Where Should Extra Verification Slots Go?</h1>
-    <p class="subtitle">Once a single GPU pass can check 32 candidate tokens for almost the price of one, speculative decoding stops being just a drafter-quality problem—it becomes a geometry problem.</p>
-    <div class="meta">
-      <span><strong>Quang Nguyen</strong> with Ayo Adetayo, Anh Nguyen, and Pilar Maldonado</span>
-      <span>Columbia University · HPML Fall 2026</span>
-      <span>~7 min read</span>
-    </div>
-  </header>
-
-  <article>
-    <!-- Intro -->
-    <section class="block first">
-      <div class="prose">
-        <p>Anyone who has profiled autoregressive decoding on an 8B model knows the headline fact: generating one token spends almost all of its time hauling ~16 GB of weights out of HBM, leaving the tensor cores mostly idle. Speculative decoding uses that slack by letting a small drafter guess ahead while the target model checks all of the guesses in one parallel forward pass.</p>
-        <p>When we traced greedy <code>Qwen3-8B</code> on an NVIDIA L4, verifying 32 candidate tokens took only 4.6% longer than verifying a single token (71.0 ms vs. 67.9 ms), and the same nearly flat curve showed up on L40 and RTX A6000. That observation usually ends the story: <em>verification rows are cheap, so draft more tokens.</em></p>
-        <p>Except "draft more tokens" hides a real fork in the road. Suppose your target pass has room for 31 candidate nodes on top of the confirmed anchor token. You can spend those 31 slots in two very different ways:</p>
-        <ul>
-          <li><strong>Spend them on depth:</strong> lay all 31 guesses end-to-end in a single long chain, betting that the drafter will stay right far down the sentence.</li>
-          <li><strong>Spend them on width:</strong> keep a shorter main path and invest the remaining slots in backup branches wherever the drafter is unsure.</li>
-        </ul>
-        <p>You cannot buy both with the same slots. Even trickier, most speculative-decoding papers change the drafter weights, training objective, draft length, and tree algorithm all at once—so it is hard to tell whether a reported speedup came from a smarter drafter, a longer horizon, or backup branches.</p>
-        <p>For our Columbia HPML project, we ran the clean experiment: freeze the target (<code>Qwen3-8B</code>) and freeze a strong parallel drafter (Tencent's <code>DSpine</code>), vary only the <strong>shape</strong> of the 31 candidate slots, and watch what wins across tasks, a small drafter trained from scratch, and multi-request GPU serving.</p>
-      </div>
-    </section>
-
-    <!-- Section 1: Geometry + Interactive Widget 1 -->
-    <section class="block">
-      <div class="prose">
-        <h2>1. One Verification Budget, Two Different Bets</h2>
-        <p>The geometry trade-off comes down to a single harsh rule of greedy speculative verification: <strong>one wrong token kills everything downstream of it.</strong> If a drafter proposes 31 tokens in a single chain and misses on token #2, tokens #3 through #31 are discarded immediately because they were conditioned on the wrong history.</p>
-        <p>A long chain is therefore a high-conviction bet. On predictable text—like stepping through arithmetic equations—streaks routinely run past 15 tokens, so extra depth pays huge dividends. On uncertain text—like choosing a variable name or phrasing an explanation—the drafter often wobbles within the first few tokens, and a backup branch is worth far more than tokens #20 through #31.</p>
-      </div>
-
-      <div class="wide">
-        <div class="widget" aria-label="Interactive chain versus tree verification simulator">
-          <div class="w-head">
-            <div class="w-title">
-              <span class="tag">Interactive Intuition · 5-Slot Toy Budget</span>
-              <h3>Same five candidate slots, different outcomes</h3>
-            </div>
-          </div>
-
-          <div class="ctrl-row">
-            <div class="slider-wrap">
-              <label for="missPos"><strong>Where does the drafter's #1 guess first disagree with Qwen?</strong></label>
-              <input id="missPos" type="range" min="1" max="5" step="1" value="2">
-              <span class="pill-num" id="missLabel">Position 2</span>
-            </div>
-            <span style="font-size:13px; color:var(--muted)">Prompt prefix: <code>if n &lt;= 1: return</code></span>
-          </div>
-
-          <div class="compare-grid">
-            <div class="pane">
-              <div class="pane-top">
-                <b>5-Token Chain (all depth)</b>
-                <span class="badge" id="chainBadge">2 tokens emitted</span>
-              </div>
-              <div class="tok-viz" id="chainSvg"></div>
-              <p class="pane-foot" id="chainFoot"></p>
-            </div>
-            <div class="pane">
-              <div class="pane-top">
-                <b>5-Node Tree (depth 3 + backup fork)</b>
-                <span class="badge" id="treeBadge">4 tokens emitted</span>
-              </div>
-              <div class="tok-viz" id="treeSvg"></div>
-              <p class="pane-foot" id="treeFoot"></p>
-            </div>
-          </div>
-
-          <p class="w-cap">Drag the slider from position 1 to 5. Notice the exact tension: when the drafter misses early (positions 1–2), the backup branch rescues the round; when the drafter's streak holds all the way through (position 5), the unbranched chain wins because it spent zero slots on insurance.</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- Section 2: Golem -->
-    <section class="block">
-      <div class="prose">
-        <h2>2. Getting Both Depth and Trees Without Retraining</h2>
-        <p>Older speculative drafters generate candidate tokens one by one, so drafting a deeper sequence means running more serial drafter passes. Parallel drafters such as <code>DSpine</code> avoid that loop: they read the prefix once, predict multiple masked future slots in parallel, and apply a lightweight transition layer that adjusts each token's logits given the token right before it.</p>
-        <p>While building our controlled verifier—which we call <strong>Golem</strong>—we noticed two things already sitting inside frozen <code>DSpine</code> weights:</p>
-        <ol>
-          <li><strong>The horizon stretches for free.</strong> Standard DSpine serving scores 15 future slots, but feeding 23 or 31 masked positions into the exact same frozen attention block works out of the box with no retraining.</li>
-          <li><strong>The transition layer already scores competing trees.</strong> Instead of picking only the single greedy child at each slot, we keep the top-16 candidates per slot, evaluate predecessor–successor transition probabilities in parallel, and run a Triton best-first search to pick the 31 highest-probability prefixes.</li>
-        </ol>
-        <p>One detail makes this search surprisingly clean: because every conditional token probability is at most 1, adding another token can never make a path <em>more</em> probable than its parent. Every parent automatically outranks its children, so greedily popping the top 31 prefix probabilities from the shortlist always forms a valid connected tree—and maximizes expected accepted tokens under the shortlist model. We pack those 31 nodes plus the anchor into one 32-row target pass with a tree attention mask, verify all branches simultaneously, and commit only the exact greedy match against <code>Qwen3-8B</code>.</p>
-
-        <div class="callout">
-          <span class="cl-title">Why acceptance rate is a misleading metric</span>
-          <p>A 31-token chain accepts a <em>smaller percentage</em> of its drafted tokens than a 15-token chain (47% vs. 78% on L40S math), yet still confirms more tokens per verifier pass (14.7 vs. 11.6) and cuts total GPU time by 18%. When extra verification rows are cheap, what matters is <strong>confirmed tokens per pass</strong>, not the share of guesses that survived.</p>
-        </div>
-
-        <p>On L40S math, Golem's 31-node tree pushes <code>Qwen3-8B</code> to <strong>11.3×</strong> serial speed—saving nearly a quarter of GPU time per correct answer compared with both a 15-token chain and native DSpine in SGLang, while matching serial Qwen token for token on 100% of prompts (native SGLang drifted from its own autoregressive baseline on over half of math attempts).</p>
-      </div>
-    </section>
-
-    <!-- Section 3: Task Entropy + Interactive Widget 2 -->
-    <section class="block">
-      <div class="prose">
-        <h2>3. Task Entropy Decides Whether Depth Helps—or Hurts</h2>
-        <p>To measure depth and branching separately rather than guessing, we ran a clean 2×2 factorial over four shapes using identical frozen weights: <code>Chain 15</code>, <code>Chain 31</code>, <code>Tree 15</code>, and <code>Tree 31</code>. Applying a two-factor Shapley split partitions the total GPU time saved from <code>Chain 15</code> to <code>Tree 31</code> into a <strong>depth share</strong> (averaging the gain from doubling depth with and without branches) and a <strong>branching share</strong> (averaging the gain from adding branches at both depths).</p>
-        <p>We first saw a sharp split on our L40S development suites, and then verified it out of sample on <strong>192 unseen official prompts</strong> on an NVIDIA A100 (96 GSM8K test, 48 HumanEval, 48 MT-Bench first turns—1,920/1,920 exact token matches with zero drift).</p>
-      </div>
-
-      <div class="wide">
-        <div class="widget" aria-label="Interactive Shapley decomposition across benchmarks">
-          <div class="w-head">
-            <div class="w-title">
-              <span class="tag">Measured Attribution · Fixed Frozen Weights</span>
-              <h3>Share of GPU time saved: Depth vs. Branching</h3>
-            </div>
-            <div class="tabs" role="group" aria-label="Choose dataset suite">
-              <button class="tab" id="tabA100" type="button" aria-pressed="true">Unseen A100 (192 prompts)</button>
-              <button class="tab" id="tabL40S" type="button" aria-pressed="false">L40S Dev (54 prompts)</button>
-            </div>
-          </div>
-
-          <div class="legend">
-            <span><i class="swatch" style="background:var(--depth)"></i>Depth gain (15 → 31)</span>
-            <span><i class="swatch" style="background:var(--warn)"></i>Depth penalty (slower past 15)</span>
-            <span><i class="swatch" style="background:var(--branch)"></i>Branching gain (chain → 31-node tree)</span>
-          </div>
-
-          <div class="shapley-list" id="shapleyList"></div>
-
-          <p class="w-cap" id="shapleyCap"></p>
-        </div>
-      </div>
-
-      <div class="prose">
-        <p>The MT-Bench bar is the clearest mental-model check in the entire study. On open-ended chat, extending an unbranched chain from 15 to 31 tokens actually <strong>slowed generation down</strong>—hurting every single prose category (writing, roleplay, humanities, extraction, reasoning) while only helping math and tying code.</p>
-        <p>Once you see the geometry, that result feels obvious: in free-form prose, the drafter rarely survives past token 4 or 5. Appending sixteen unbranched tail tokens past position 15 forces the GPU to score and verify rows that almost never get reached, increasing pass latency without saving calls. Spending those same rows on backup branches instead recovers the loss and boosts MT-Bench to <strong>3.26×</strong>.</p>
-      </div>
-    </section>
-
-    <!-- Section 4: Compact -->
-    <section class="block">
-      <div class="prose">
-        <h2>4. Does Tree Search Only Work on One Pretrained Drafter?</h2>
-        <p>A fair objection is that <code>DSpine</code> might just be unusually well-calibrated for tree search. To test whether the same idea transfers to a tiny drafter trained from scratch, we built <strong>Compact</strong>: a 68-million-parameter parallel drafter (~0.8% the weight footprint of <code>Qwen3-8B</code>).</p>
-        <p>Instead of training a deep standalone backbone, Compact taps normalized hidden states from an early, middle, and late Qwen layer, mixes them across two lightweight layers into seven future slots, and reuses Qwen's frozen embedding table and output head. Predecessor conditioning comes from a tiny rank-128 additive projection—giving Compact the exact same pairwise score interface that Golem expects.</p>
-      </div>
-
-      <div class="wide">
-        <div class="stat-strip">
-          <div class="stat-box">
-            <b>68.3M</b>
-            <span>trainable parameters (~137 MB in BF16 vs. ~2.5 GB for DSpine)</span>
-          </div>
-          <div class="stat-box">
-            <b>~2× faster</b>
-            <span>early training on matched L40S updates vs. local DSpine, using half the peak GPU memory</span>
-          </div>
-          <div class="stat-box">
-            <b>2.64× → 3.51×</b>
-            <span>GSM8K speedup on RTX A6000 when adding Golem trees + branch lookup (zero retraining)</span>
-          </div>
-        </div>
-      </div>
-
-      <div class="prose">
-        <p>Plugging a fixed Compact checkpoint straight into Golem—without retraining or stretching its seven-token horizon—cut RTX A6000 math GPU time by nearly a quarter over a seven-token chain while matching every single output token. Adding lightweight branch lookup (copying matching continuations from earlier in the same reply into the tree) added another clear bump, mostly whenever equations or phrasing repeated.</p>
-      </div>
-    </section>
-
-    <!-- Section 5: Concurrency & Bandwidth + Interactive Widget 3 -->
-    <section class="block">
-      <div class="prose">
-        <h2>5. When the "Free Lunch" Ends: Concurrency and Bandwidth</h2>
-        <p>Everything so far assumed one active request on the GPU. Under single-request serving, verifying 32 candidate rows still sits comfortably in the memory-bandwidth-bound regime, so per-call latency barely moves. What happens when four requests arrive together?</p>
-        <p>Any exact-output speedup obeys one simple accounting identity:</p>
-      </div>
-
-      <div class="prose">
-        <div class="eq-card">
-          <div class="eq-line">
-            <span>Speedup</span>
-            <span>=</span>
-            <span class="eq-term t-gain">Calls<sub>base</sub> / Calls<sub>new</sub><small>fewer target passes (what trees buy)</small></span>
-            <span>×</span>
-            <span class="eq-term t-tax">Time/Call<sub>base</sub> / Time/Call<sub>new</sub><small>relative pass speed (what batching taxes)</small></span>
-          </div>
-          <p class="eq-note">A wider tree wins if and only if the passes it saves outweigh any slowdown per pass.</p>
-        </div>
-      </div>
-
-      <div class="prose">
-        <p>With four concurrent requests, a 32-row tree asks Qwen to verify <strong>128 tokens at once</strong> (4 × 32), whereas a 15-token chain verifies <strong>64 tokens</strong> (4 × 16). That batch jump hits different GPUs differently—and comparing RTX A6000 against NVIDIA A100 exposes the exact crossover.</p>
-      </div>
-
-      <div class="wide">
-        <div class="widget" aria-label="Interactive concurrency comparison between RTX A6000 and A100">
-          <div class="w-head">
-            <div class="w-title">
-              <span class="tag">Interactive Comparison · Hardware Crossover</span>
-              <h3>Throughput under concurrency: RTX A6000 vs. A100</h3>
-            </div>
-            <div class="tabs" role="group" aria-label="Select GPU">
-              <button class="tab" id="tabA6000" type="button" aria-pressed="true">RTX A6000 (~768 GB/s)</button>
-              <button class="tab" id="tabA100Hw" type="button" aria-pressed="false">A100-SXM4 (~1,555 GB/s)</button>
-            </div>
-          </div>
-
-          <div class="conc-grid">
-            <div class="bars-card" id="concBars"></div>
-            <div class="hw-note" id="hwNote"></div>
-          </div>
-
-          <p class="w-cap">All measurements run inside our controlled verifier with 100% exact token-for-token agreement with greedy serial Qwen3-8B. Compare shapes within each GPU rather than raw throughput across different panels.</p>
-        </div>
-      </div>
-
-      <div class="prose">
-        <p>Look closely at the A100 burst-refill row (<code>1×24</code>) above: <code>Chain 31</code> actually falls <em>behind</em> <code>Chain 15</code> (865 vs. 884 tok/s), whereas <code>Tree 31</code>—which processes the exact same 128-token verification batch as <code>Chain 31</code>—pulls cleanly ahead to <strong>954 tok/s</strong> while lowering queue-dominated first-token delay and tail latency. That pairing proves that under load, wider batches only earn their keep when those extra rows carry high-value backup branches rather than a bare tail.</p>
-      </div>
-    </section>
-
-    <!-- Closing Rules -->
-    <section class="block">
-      <div class="prose">
-        <h2>Three Rules of Thumb to Take Away</h2>
-        <p>Stepping back from the tables, the whole study compresses into three simple habits for anyone deploying speculative decoding:</p>
-      </div>
-
-      <div class="wide">
-        <div class="rules">
-          <div class="rule">
-            <span class="r-n">01 · TASK ENTROPY</span>
-            <h3>Put slots where signal still lives</h3>
-            <p>Math sustains long streaks, so combine depth and branches. Code and chat diverge early—spend rows on backup branches and avoid stretching unbranched chains into open-ended prose.</p>
-          </div>
-          <div class="rule">
-            <span class="r-n">02 · METRICS</span>
-            <h3>Optimize tokens per pass, not acceptance %</h3>
-            <p>Raw acceptance rate penalizes deeper drafts that finish sooner. Measure confirmed tokens per verifier pass and end-to-end GPU-seconds per answer.</p>
-          </div>
-          <div class="rule">
-            <span class="r-n">03 · HARDWARE</span>
-            <h3>Size trees to bandwidth × concurrency</h3>
-            <p>Tree width is not purely a model choice. Lower-bandwidth cards saturate earlier under batching (favoring narrow chains), whereas high-bandwidth cards like A100 keep 31-node trees ahead across bursty traffic.</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="prose">
-        <p>There are clear places to push next: lightweight routing that sends open-ended chat to <code>Tree 15</code> and structured math to <code>Tree 31</code>, extending exact tree verification to stochastic sampling, and bringing Golem's search directly inside production serving engines such as SGLang and vLLM. All code, unit tests, CSV logs, and notebooks are open in the <a href="https://github.com/einnuian/inference-optimization" target="_blank" rel="noopener">GitHub repository</a>.</p>
-      </div>
-    </section>
-  </article>
-</main>
-
-<footer>
-  <div>
-    <strong>Team 34 · Golem &amp; Compact</strong> — Ayo Adetayo, Anh Nguyen, Pilar Maldonado, and Quang Nguyen (COMS 6998 HPML, Columbia University).
+<header class="title-band">
+  <div class="col">
+    <p class="title-kicker">Golem &amp; Compact:</p>
+    <h1>Depth vs. Branching in Speculative Decoding</h1>
+    <p class="lede">When verifying 32 candidate tokens costs barely more than verifying one, where should those extra slots actually go?</p>
   </div>
-  <div class="f-links">
-    <a href="https://github.com/einnuian/inference-optimization" target="_blank" rel="noopener">GitHub Repo</a>
-    <a href="https://github.com/einnuian/inference-optimization/blob/main/deliverables/Team34_HPML_Final_Report.pdf" target="_blank" rel="noopener">Full Paper (PDF)</a>
-    <a href="https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines" target="_blank" rel="noopener">W&amp;B Dashboard</a>
-    <a href="https://quang-n-nguyen.github.io/swarmscope">SwarmScope</a>
+</header>
+
+<section class="post-byline" aria-label="Article metadata">
+  <div class="col">
+    <div class="byline-grid">
+      <div>
+        <h3>Authors</h3>
+        <p>Quang Nguyen</p>
+        <p>Ayo Adetayo</p>
+        <p>Anh Nguyen</p>
+        <p>Pilar Maldonado</p>
+      </div>
+      <div>
+        <h3>Affiliation</h3>
+        <p>Columbia University</p>
+        <p>COMS 6998 HPML</p>
+        <p>Team 34</p>
+      </div>
+      <div>
+        <h3>Published</h3>
+        <p>December 2026</p>
+        <div class="byline-links">
+          <a href="https://github.com/einnuian/inference-optimization" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/einnuian/inference-optimization/blob/main/deliverables/Team34_HPML_Final_Report.pdf" target="_blank" rel="noopener">PDF</a>
+          <a href="https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines" target="_blank" rel="noopener">Logs</a>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<article>
+  <div class="col">
+
+    <div class="tldr">
+      <span class="tldr-label">TL;DR</span>
+      <p>Single-request decoding on an 8B model is memory-bandwidth bound, so checking 32 speculative tokens takes almost the same time as checking one. That flat cost hides a real choice: under a fixed verification budget, should you spend extra slots looking farther ahead in a single chain, or keeping backup branches for early mistakes?</p>
+      <p>We hold <code>Qwen3-8B</code> and frozen <code>DSpine</code> weights constant and isolate depth from branching using <strong>Golem</strong>, a controlled verifier and best-first tree search that stretches DSpine from 15 to 31 positions without retraining. Every run matches greedy serial Qwen token for token.</p>
+      <p>Three patterns show up cleanly across L40S, RTX A6000, and 192 unseen prompts on A100: (1) math rewards both depth and branching, code relies mostly on branching, and extending unbranched chains past 15 actually <em>slows down</em> open-ended chat; (2) the same search transfers with zero retraining to <strong>Compact</strong>, a 68M drafter we train from scratch; and (3) under four concurrent requests, GPU memory bandwidth decides the winner—chains edge ahead on RTX A6000, while a 31-node tree stays fastest across every load on A100.</p>
+    </div>
+
+    <div class="summary-strip" aria-label="Three main findings">
+      <div class="s-card">
+        <span class="s-kicker">Tasks</span>
+        <p class="s-q">Where do gains come from on 192 unseen A100 prompts?</p>
+        <div class="s-big">51% / 81% / 116%</div>
+        <span class="s-sub">Branching share on GSM8K, HumanEval, and MT-Bench (depth hurts chat: −15.9%)</span>
+      </div>
+      <div class="s-card">
+        <span class="s-kicker">Transfer</span>
+        <p class="s-q">Does tree search carry over to a 68M drafter trained from scratch?</p>
+        <div class="s-big">2.64× → 3.51×</div>
+        <span class="s-sub">Compact on RTX A6000 with zero retraining, using half the early training memory of local DSpine</span>
+      </div>
+      <div class="s-card">
+        <span class="s-kicker">Concurrency</span>
+        <p class="s-q">Do trees still beat narrow chains when four requests share a GPU?</p>
+        <div class="s-big">A6000: Chain · A100: Tree</div>
+        <span class="s-sub">Doubling memory bandwidth keeps <code>Tree 31</code> ahead across single, grouped, and burst loads</span>
+      </div>
+    </div>
+
+    <p>If you profile greedy decoding on an 8-billion-parameter model like <code>Qwen3-8B</code>, almost the entire step goes to streaming ~16 GB of weights out of HBM. When we traced a single call on an NVIDIA L4, checking 32 tokens took only 4.6% longer than checking one (71.0 ms vs. 67.9 ms), and timing sweeps on L40 and RTX A6000 showed the same flat curve.</p>
+    <p>Speculative decoding uses that slack by letting a small drafter guess ahead and checking the guesses together in one pass. Parallel drafters such as Tencent's <code>DSpine</code> go a step further: they score many future slots in one forward pass and apply a small transition layer that tells you how choosing one token shifts the odds of the next.</p>
+    <p>Yet in standard serving, those parallel predictions are still collapsed into one fixed 15-token chain. And in the literature, papers usually alter drafter weights, training corpora, draft horizons, and tree builders together—leaving it unclear whether a speedup came from deeper guessing or from backup branches. In this post, we hold the weights completely fixed and ask where extra verification slots actually pay off.</p>
+
+    <h2>Holding Weights Fixed: Depth vs. Branching</h2>
+    <p>To test depth and branching on equal footing, we built <strong>Golem</strong>, a controlled PyTorch verifier with a Triton best-first tree search. Two properties already sitting inside frozen <code>DSpine</code> weights make this clean:</p>
+    <ul>
+      <li><strong>Free horizon extension:</strong> feeding 23 or 31 masked future positions into DSpine's attention block works out of the box with no weight updates and no change to the causal mask.</li>
+      <li><strong>Built-in branch scoring:</strong> keeping the top-16 candidates per slot and applying DSpine's transition layer scores every predecessor–successor pair in parallel. Because every conditional token probability is at most 1, extending a path can never make it more probable than its parent—so greedily picking the 31 highest-probability prefixes automatically forms a valid connected tree.</li>
+    </ul>
+    <p>We pack those 31 candidate nodes plus the confirmed anchor into one 32-row target pass with a tree attention mask, verify every branch at once, and commit only tokens that match greedy <code>Qwen3-8B</code> exactly. That lets us run a clean 2×2 factorial over four shapes with identical weights: <code>Chain 15</code>, <code>Chain 31</code>, <code>Tree 15</code>, and <code>Tree 31</code>.</p>
+
+    <div class="exp-head">
+      <span class="exp-num">Experiment 1</span>
+      <h3>How much comes from depth vs. branching across different tasks?</h3>
+    </div>
+    <p>We first ran the 2×2 factorial on an L40S over GSM8K math problems and a diverse ten-benchmark mix (math, code, chat, and summarization), and then repeated the exact same comparison out of sample on 192 unseen official prompts on an A100. Every speculative attempt matched serial <code>Qwen3-8B</code> token for token with zero drift.</p>
+    <p>To split the total GPU time saved from <code>Chain 15</code> to <code>Tree 31</code> fairly between depth and branching, we use a two-factor Shapley attribution: the depth share averages the benefit of doubling depth both without branches (<code>C15 → C31</code>) and with branches (<code>T15 → T31</code>), while the branching share averages adding branches at both depths.</p>
+
+    <figure class="fig">
+      <div class="fig-frame">
+        <div class="fig-top">
+          <span class="fig-h">Shapley split of GPU time saved from Chain 15 to Tree 31</span>
+          <div class="tabs" role="group" aria-label="Choose evaluation suite">
+            <button class="tab" id="tabA100" type="button" aria-pressed="true">Unseen A100 (192 prompts)</button>
+            <button class="tab" id="tabL40S" type="button" aria-pressed="false">L40S Dev (54 prompts)</button>
+          </div>
+        </div>
+        <div class="legend">
+          <span><i class="sw" style="background:var(--blue)"></i>Depth gain (15 → 31)</span>
+          <span><i class="sw" style="background:var(--amber)"></i>Depth slowdown (past 15)</span>
+          <span><i class="sw" style="background:var(--orange)"></i>Branching gain (chain → 31-node tree)</span>
+        </div>
+        <div class="sh-list" id="shList"></div>
+      </div>
+      <figcaption id="shCap"></figcaption>
+    </figure>
+
+    <details class="setup">
+      <summary>Setup</summary>
+      <div class="setup-body">
+        <ul>
+          <li><strong>Models:</strong> Frozen <code>Qwen3-8B</code> (BF16, greedy, thinking off) + frozen <code>Qwen3-8B-DSpine-b16</code>, shared across all four shapes.</li>
+          <li><strong>L40S development suite:</strong> 24 screened GSM8K questions and 30 mixed prompts across 10 benchmarks (2,048-token cap), also compared against the native SGLang DSpine plugin on the same GPU.</li>
+          <li><strong>Unseen A100 suite:</strong> 96 official GSM8K test questions, 48 HumanEval problems (isolated Python grader), and 48 MT-Bench first turns (timed without quality judging), repeated twice in reversed order (1,920 total attempts).</li>
+          <li><strong>Exactness:</strong> 100% token-for-token agreement with serial Qwen across every controlled run (1,920/1,920 on A100; 108/108 on L40S). Native SGLang DSpine drifted from its own AR baseline on 26/48 math attempts while getting the same final score.</li>
+        </ul>
+      </div>
+    </details>
+
+    <p>On L40S math, <code>Tree 31</code> reaches <strong>11.29×</strong> serial throughput and cuts GPU cost per correct answer by 23.3% compared with native SGLang DSpine (0.694 vs. 0.905 GPU-s/correct). More interesting is what the larger unseen A100 panel reveals when you break tasks apart:</p>
+
+    <div class="tbl-wrap">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>Unseen A100 task</th>
+            <th>Serial AR</th>
+            <th>Chain 15</th>
+            <th>Chain 31</th>
+            <th>Tree 15</th>
+            <th>Tree 31</th>
+            <th>Exact</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>GSM8K test (96×2)</td>
+            <td>1.00×</td>
+            <td>6.22×</td>
+            <td>6.87×</td>
+            <td>6.91×</td>
+            <td><strong>7.73×</strong></td>
+            <td>192/192</td>
+          </tr>
+          <tr>
+            <td>HumanEval (48×2)</td>
+            <td>1.00×</td>
+            <td>4.45×</td>
+            <td>4.49×</td>
+            <td>4.65×</td>
+            <td><strong>4.70×</strong></td>
+            <td>96/96</td>
+          </tr>
+          <tr class="hl">
+            <td>MT-Bench (48×2)</td>
+            <td>1.00×</td>
+            <td>2.80×</td>
+            <td>2.70× (slower)</td>
+            <td><strong>3.26×</strong></td>
+            <td>3.24×</td>
+            <td>96/96</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="exp-head">
+      <span class="exp-num">Experiment 2</span>
+      <h3>Why do deeper chains actually slow down open-ended chat?</h3>
+    </div>
+    <p>Look at the highlighted MT-Bench row above: stretching an unbranched chain from 15 to 31 positions drops speedup from <strong>2.80× down to 2.70×</strong>. Breaking MT-Bench down by category, <code>Chain 31</code> slows down every prose category (writing, roleplay, humanities, extraction, reasoning) and only helps on math.</p>
+    <p>The reason comes down to a harsh rule of greedy speculative decoding: <strong>one wrong guess invalidates every token after it.</strong> On free-form prose, the drafter typically disagrees with Qwen around token 4 or 5. Appending sixteen more unbranched tail tokens past slot 15 forces the drafter and verifier to process rows that almost never get reached—paying extra per-call latency while saving virtually zero verifier passes. Spending those same slots on backup branches instead recovers the loss and lifts MT-Bench to <strong>3.26×</strong>.</p>
+
+    <figure class="fig">
+      <div class="fig-frame">
+        <div class="fig-top">
+          <span class="fig-h">Toy 5-slot budget: when a chain wins vs. when a tree rescues the round</span>
+        </div>
+        <div class="ctrl-bar">
+          <label for="missPos">
+            <strong>First mismatch along top guess:</strong>
+            <input id="missPos" type="range" min="1" max="5" step="1" value="2">
+            <span class="pill" id="missLbl">Position 2</span>
+          </label>
+          <span>Prefix: <code>if n &lt;= 1: return</code></span>
+        </div>
+        <div class="sim-grid">
+          <div class="sim-pane">
+            <div class="sim-pane-top">
+              <b>5-Token Chain (all depth)</b>
+              <span class="pill" id="cBadge">2 emitted</span>
+            </div>
+            <div id="cSvg"></div>
+            <p id="cFoot"></p>
+          </div>
+          <div class="sim-pane">
+            <div class="sim-pane-top">
+              <b>5-Node Tree (depth 3 + backup)</b>
+              <span class="pill" id="tBadge">4 emitted</span>
+            </div>
+            <div id="tSvg"></div>
+            <p id="tFoot"></p>
+          </div>
+        </div>
+      </div>
+      <figcaption><b>Figure 2:</b> Drag the slider to see the trade-off directly. Early misses (position 2, typical of code and prose) reward backup branches; long unbroken streaks (position 5, common in structured math) reward pure depth.</figcaption>
+    </figure>
+
+    <div class="block-takeaway">
+      <p><strong>Practical note on metrics:</strong> Raw token acceptance rate points you in the wrong direction. On L40S math, <code>Chain 31</code> accepts a much smaller <em>fraction</em> of drafted tokens than <code>Chain 15</code> (47% vs. 78%), yet confirms more tokens per verifier pass (14.7 vs. 11.6) and finishes 18% faster. When extra verification rows are cheap, track confirmed tokens per call—not acceptance percentage.</p>
+    </div>
+
+    <h2>Does Tree Search Transfer to a Small Drafter Trained From Scratch?</h2>
+    <p>Everything above used Tencent's pretrained <code>DSpine</code> checkpoint (~2.5 GB). We wanted to check whether Golem's tree-search gains depend on a large pretrained drafter, or whether they carry over immediately to a tiny drafter trained from scratch.</p>
+
+    <div class="exp-head">
+      <span class="exp-num">Experiment 3</span>
+      <h3>Can a 68M drafter train quickly and inherit Golem's tree search?</h3>
+    </div>
+    <p>We built <strong>Compact</strong> (68.25M trainable parameters, ~137 MB in BF16—less than 1% the size of <code>Qwen3-8B</code>). Rather than duplicating a full transformer backbone, Compact pulls normalized hidden states from an early, middle, and late Qwen block over the recent prefix, runs two small mixer layers into seven future slots, and shares Qwen's frozen embedding table and output head. A rank-128 additive projection conditions each slot on the previous token, exposing the exact same pair-score interface as DSpine.</p>
+    <p>On H100 training over Qwen responses to Open-PerfectBlend, Compact already passes <strong>2.33×</strong> chain speedup at its first evaluated checkpoint (1.57 GPU-h) and reaches <strong>2.64×</strong> by 2.30 GPU-h. On matched L40S batches (first 64 optimizer updates, identical data stream), Compact finishes in nearly half the elapsed GPU time (101 s vs. 199 s) and half the memory footprint (19.4 vs. 36.7 GiB) of local DSpine, while more than doubling greedy validation prefix matches (50 vs. 22).</p>
+    <p>Plugging that fixed Compact checkpoint straight into Golem on an RTX A6000—without changing a weight or extending its seven-token horizon—lifts math speedup cleanly:</p>
+
+    <div class="tbl-wrap">
+      <table class="data">
+        <thead>
+          <tr>
+            <th>Compact policy (RTX A6000, GSM8K)</th>
+            <th>Throughput</th>
+            <th>Speedup</th>
+            <th>Tokens / call</th>
+            <th>GPU-s / correct</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Serial Qwen3-8B</td>
+            <td>43.76 tok/s</td>
+            <td>1.00×</td>
+            <td>1.00</td>
+            <td>7.875 s</td>
+          </tr>
+          <tr>
+            <td>Compact, Chain 7</td>
+            <td>115.61 tok/s</td>
+            <td>2.64×</td>
+            <td>3.03</td>
+            <td>2.981 s</td>
+          </tr>
+          <tr>
+            <td>Compact + Golem Tree 7</td>
+            <td>142.18 tok/s</td>
+            <td>3.25×</td>
+            <td>3.98</td>
+            <td>2.424 s</td>
+          </tr>
+          <tr>
+            <td>+ Suffix lookup</td>
+            <td>146.77 tok/s</td>
+            <td>3.35×</td>
+            <td>4.26</td>
+            <td>2.348 s</td>
+          </tr>
+          <tr class="hl">
+            <td>+ Branch lookup</td>
+            <td><strong>153.38 tok/s</strong></td>
+            <td><strong>3.51×</strong></td>
+            <td><strong>4.32</strong></td>
+            <td><strong>2.247 s</strong></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details class="setup">
+      <summary>Setup</summary>
+      <div class="setup-body">
+        <ul>
+          <li><strong>Architecture:</strong> 68.25M trainable params; 2 mixer layers (width 1,024, 16 heads) reading Qwen blocks 1, 17, and 33 over the last 32 prefix tokens; frozen Qwen embedding and LM head; rank-128 predecessor update.</li>
+          <li><strong>Training:</strong> Distilled on Qwen3-8B replies to Open-PerfectBlend with exponentially decayed, prefix-matched KL + cross-entropy + cosine alignment loss (AdamW, BF16 forward with FP32 master weights).</li>
+          <li><strong>Inference transfer:</strong> Fixed H100 checkpoint (4,608 updates) evaluated on 24 GSM8K questions (two reversed passes) on RTX A6000; every arm solves 44/48 and matches serial Qwen exactly. Note: branch lookup's margin over simpler suffix lookup is largely driven by one question with heavily repeated structure.</li>
+        </ul>
+      </div>
+    </details>
+
+    <h2>What Happens Under Concurrent Serving?</h2>
+    <p>Everything so far assumed one active request on the GPU. When a single request runs, verifying 32 candidate rows still sits comfortably below the GPU's compute ridge point, so wider trees add barely any per-call cost. Once four requests run together, however, a 32-row tree asks Qwen to verify <strong>128 tokens in a single batch</strong> (4 × 32), double the 64 tokens of a 15-token chain (4 × 16).</p>
+    <p>Because every method produces the exact same output tokens, total speedup splits into two competing ratios: <code>(fewer target calls) × (relative time per call)</code>. A wider tree wins only while the calls it eliminates outweigh the extra batch time per call.</p>
+
+    <div class="exp-head">
+      <span class="exp-num">Experiment 4</span>
+      <h3>Does the 31-node tree still beat a narrow chain at four concurrent requests?</h3>
+    </div>
+    <p>The answer depends on the GPU's memory bandwidth. On an RTX A6000 (~768 GB/s), moving from one request to four flips the winner: narrower chains (<code>Chain 15</code> for DSpine and <code>Chain 7</code> for Compact) finish ahead of 31-node trees because batched tree passes become slower enough to erase the call savings.</p>
+    <p>Repeating the concurrent benchmark on an NVIDIA A100-SXM4 (~1,555 GB/s)—comparing <code>Chain 15</code>, <code>Chain 31</code>, and <code>Tree 31</code> directly on 24 unseen GSM8K test questions—reverses that outcome completely.</p>
+
+    <figure class="fig">
+      <div class="fig-frame">
+        <div class="fig-top">
+          <span class="fig-h">Aggregate throughput across arrival loads</span>
+          <div class="tabs" role="group" aria-label="Choose GPU">
+            <button class="tab" id="tabA100Hw" type="button" aria-pressed="true">A100-SXM4 (~1,555 GB/s)</button>
+            <button class="tab" id="tabA6000" type="button" aria-pressed="false">RTX A6000 (~768 GB/s)</button>
+          </div>
+        </div>
+        <div class="conc-bars" id="concBars"></div>
+        <div class="conc-explain" id="concExplain"></div>
+      </div>
+      <figcaption><b>Figure 3:</b> Toggle between A100 and RTX A6000. On A100, <code>Tree 31</code> leads across single, grouped four-slot, and continuous-refill burst loads—while <code>Chain 31</code> falls behind <code>Chain 15</code> under burst refill, proving that 128-token verification batches only pay off when the extra rows carry backup branches.</figcaption>
+    </figure>
+
+    <details class="setup">
+      <summary>Setup</summary>
+      <div class="setup-body">
+        <ul>
+          <li><strong>A100 concurrent suite:</strong> 24 unseen GSM8K test questions × 2 reversed passes (576 total requests, 13,336 output tokens/arm) across single (<code>C=1</code>), grouped four-slot (<code>6×4</code>), and continuous-refill burst arrival (<code>1×24</code> with at most 4 active slots). Peak memory: 21.66 GiB; 576/576 exact matches; 44/48 solved across every arm.</li>
+          <li><strong>RTX A6000 suite:</strong> 4 GSM8K questions × 2 passes at <code>C=1</code> and <code>C=4</code> comparing DSpine (<code>Chain 15</code> vs. <code>Tree 31</code>) and Compact (<code>Chain 7</code> vs. <code>Tree 7</code>), 100% exact token matches.</li>
+        </ul>
+      </div>
+    </details>
+
+    <h2>Common Questions</h2>
+
+    <div class="qa">
+      <p><strong class="q">Why not benchmark everything inside SGLang or vLLM directly?</strong> Production engines bundle their own schedulers, CUDA-graph paths, and tree kernels, which makes it hard to vary depth and branching independently without introducing confounds. We did benchmark native SGLang DSpine directly on L40S (where Golem cuts GPU-seconds per correct math answer by 23.3% and removes SGLang's 26/48 output drift), while using our controlled verifier to isolate shape, transfer, and concurrency cleanly. Porting Golem's tree selector into SGLang/vLLM is the obvious engineering next step.</p>
+    </div>
+
+    <div class="qa">
+      <p><strong class="q">Why did your locally trained DSpark and DFlash baselines run slower than serial Qwen?</strong> On H100, we compared Compact (batch 8, 4,608 updates) against local DSpark and DFlash-7 trained under DeepSpec's batch-512 recipe for the same 36,864 reply presentations—which works out to only 72 optimizer steps. At 72 steps their predictions had not converged yet (returning ~1.03–1.06 tokens/call), so drafter overhead pushed them to 0.77× and 0.82×. We verified against the authors' own code that this came from under-trained weights rather than a bug in our verifier. Running all four architectures under equalized update counts and token budgets remains open work.</p>
+    </div>
+
+    <div class="qa">
+      <p><strong class="q">Do we need to search the entire tree globally, or is a simpler heuristic enough?</strong> A simpler heuristic is plenty. On L40S, capping Golem's best-first search to just four active parents per depth level matched unrestricted global tree search within noise (11.25× vs. 11.29× on math, 5.64× vs. 5.64× on the ten-benchmark mix). Keeping a handful of plausible backup paths gives you almost the entire win.</p>
+    </div>
+
+    <div class="qa">
+      <p><strong class="q">Does this only work for greedy decoding?</strong> All measurements here use greedy decoding so we can check zero-tolerance token equality against serial Qwen. Extending Golem's fixed-budget tree geometry to temperature sampling works with the standard distribution-preserving speculative rejection rule, which we leave for future experiments.</p>
+    </div>
+
+    <h2>What Comes Next?</h2>
+    <p>Looking across all four experiments, optimal draft geometry is not a fixed property of the drafter—it depends on both <strong>task entropy</strong> and <strong>serving bandwidth</strong>. Three concrete follow-ups stand out:</p>
+    <ul>
+      <li><strong>Lightweight shape routing:</strong> our unseen A100 data already shows a clean split—send open-ended chat to <code>Tree 15</code> (avoiding the deep-chain penalty) and structured math to <code>Tree 31</code>, and narrow the tree automatically as active concurrency saturates the card's memory bus.</li>
+      <li><strong>Matched-budget drafter training:</strong> finish equal-batch training comparisons across Compact, DSpine, DSpark, and DFlash to measure exact GPU-hours to 2× and 3× speedup across architectures.</li>
+      <li><strong>Production engine integration &amp; judged quality:</strong> plug Golem's best-first selector into SGLang/vLLM, run the unseen tree suite on trained Compact checkpoints, and add external quality judging on MT-Bench alongside stochastic sampling.</li>
+    </ul>
+
+    <h2>Code, Paper, and Logs</h2>
+    <p>Everything behind this post—the controlled verifier, Triton tree search, Compact training code, Colab A100 evaluation harnesses, unit tests, and raw CSV/JSON measurement logs—is available on <a href="https://github.com/einnuian/inference-optimization" target="_blank" rel="noopener">GitHub</a>. Training runs are logged on <a href="https://wandb.ai/ayoadetayo-columbia-university/hpml-pretrained-baselines" target="_blank" rel="noopener">Weights &amp; Biases</a>, and the full 6-page IEEE report (with extended ablations in Appendices A–D) is available as a <a href="https://github.com/einnuian/inference-optimization/blob/main/deliverables/Team34_HPML_Final_Report.pdf" target="_blank" rel="noopener">PDF</a>.</p>
+
+    <h3>Citation</h3>
+    <p>If you find this write-up or our measurements useful, you can cite our HPML project report:</p>
+    <div class="cite-box">
+      <button class="copy-btn" type="button" data-copy="bib">Copy</button>
+      <pre id="bib">@misc{team342026golem,
+  title  = {Draft Depth and Branching in Speculative Decoding with Golem and Compact},
+  author = {Adetayo, Ayo and Nguyen, Anh and Maldonado, Pilar and Nguyen, Quang},
+  year   = {2026},
+  month  = dec,
+  note   = {COMS 6998 HPML Final Project, Columbia University},
+  url    = {https://github.com/einnuian/inference-optimization}
+}</pre>
+    </div>
+
+  </div>
+</article>
+
+<footer class="post-footer">
+  <div class="col">
+    <span>Team 34 · Columbia University COMS 6998 HPML (Fall 2026)</span>
+    <span><a href="https://github.com/einnuian/inference-optimization" target="_blank" rel="noopener">GitHub</a> · <a href="https://quang-n-nguyen.github.io/swarmscope">SwarmScope</a></span>
   </div>
 </footer>
 
 <script>
-(function(){
-  // Theme toggle
-  const root = document.documentElement;
-  const themeBtn = document.getElementById("themeBtn");
-  const isDark = () => {
-    const t = root.getAttribute("data-theme");
-    if (t) return t === "dark";
-    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  };
-  const syncThemeLabel = () => { themeBtn.textContent = isDark() ? "Light" : "Dark"; };
-  themeBtn.addEventListener("click", () => {
-    root.setAttribute("data-theme", isDark() ? "light" : "dark");
-    syncThemeLabel();
-  });
-  syncThemeLabel();
-
-  // --- Widget 1: Interactive 5-Slot Chain vs. Tree Playground ---
-  const missSlider = document.getElementById("missPos");
-  const missLabel = document.getElementById("missLabel");
-  const chainSvg = document.getElementById("chainSvg");
-  const treeSvg = document.getElementById("treeSvg");
-  const chainBadge = document.getElementById("chainBadge");
-  const treeBadge = document.getElementById("treeBadge");
-  const chainFoot = document.getElementById("chainFoot");
-  const treeFoot = document.getElementById("treeFoot");
-
-  // Example: prefix "if n <= 1: return", chain guesses: [" 0", "\n", "else", ":", " n"]
-  // Tree branches at pos 2 (after " 1") or pos 1 (" 1" vs " 0") to illustrate exact trade-off.
-  // Let's keep tokens super clear and consistent for every slider position 1..5:
-  // Chain:  t1=" 0"  -> t2="\n" -> t3="else" -> t4=":" -> t5=" return"
-  // Tree:   t1=" 0"  -> (top) t2a="\n" -> t3a="else"
-  //                  -> (bot backup) t2b=" #" -> t3b=" base"
-  // And at pos 1 mismatch, neither backup at pos 2 helps unless fork is at pos 1.
-  // Better: put the fork right at pos 2!
-  // Let's trace exact outcomes for missPos m in {1, 2, 3, 4, 5}:
-  //   m=1: Drafter misses at pos 1 (" 0" -> Qwen wants " 1"). Both emit 1 token (Qwen's correction).
-  //   m=2: Drafter matches pos 1 (" 1"), misses at pos 2 (guesses " +" instead of "\n").
-  //        Chain stops at pos 2 -> emits 2 tokens (" 1", "\n").
-  //        Tree kept backup fork ("\n" -> "return") at pos 2-3 -> Qwen accepts both and adds " n" -> emits 4 tokens!
-  //   m=3: Drafter matches pos 1-2 (" 1", " +"), misses at pos 3 (guesses " 0" instead of " n").
-  //        Chain stops at pos 3 -> emits 3 tokens.
-  //        Tree also has depth 3 along main path -> stops at pos 3 -> emits 3 tokens (tie!).
-  //   m=4: Drafter matches pos 1-3, misses at pos 4.
-  //        Chain matches 1-3 and gets Qwen's pos 4 -> emits 4 tokens.
-  //        Tree ran out of depth at pos 3 (spent 2 slots on unused fork) -> emits 4 tokens (1-3 + Qwen's 4th!).
-  //   m=5: Drafter matches ALL 5 tokens (long predictable streak!).
-  //        Chain matches all 5 + Qwen's bonus 6th -> emits 6 tokens!
-  //        Tree only had depth 3 -> matches 3 + Qwen's 4th -> emits 4 tokens. (Chain wins!)
-  const chainToks = ["1", "+", "n", "*", "2"];
-  const mainSub   = ["1", "+", "n"];
-  const forkSub   = ["\\n", "def"];
-
-  function drawNode(x, y, label, state) {
-    const styles = {
-      anchor: { fill: "var(--surface)", stroke: "var(--muted)", text: "var(--ink)", dash: "" },
-      ok:     { fill: "var(--accent-soft)", stroke: "var(--accent)", text: "var(--accent)", dash: "" },
-      miss:   { fill: "var(--branch-soft)", stroke: "var(--branch)", text: "var(--branch)", dash: "4 2" },
-      dead:   { fill: "var(--surface-2)", stroke: "var(--line)", text: "var(--muted)", dash: "" }
-    }[state];
-    return `
-      <rect x="${x-24}" y="${y-15}" width="48" height="30" rx="5"
-        fill="${styles.fill}" stroke="${styles.stroke}" stroke-width="1.6"
-        ${styles.dash ? `stroke-dasharray="${styles.dash}"` : ""}/>
-      <text x="${x}" y="${y+4.5}" text-anchor="middle" font-family="var(--mono)" font-size="12" font-weight="600" fill="${styles.text}">${label}</text>
-    `;
-  }
-
-  function renderPlayground() {
-    const m = parseInt(missSlider.value, 10);
-    const labels = {
-      1: "Position 1 (immediate miss)",
-      2: "Position 2 (early fork)",
-      3: "Position 3 (mid-path)",
-      4: "Position 4 (late miss)",
-      5: "No miss (full streak)"
-    };
-    missLabel.textContent = labels[m];
-
-    // Chain states
-    const cStates = chainToks.map((_, i) => {
-      const pos = i + 1;
-      if (m === 5) return "ok";
-      if (pos < m) return "ok";
-      if (pos === m) return "miss";
-      return "dead";
-    });
-    const cEmitted = m === 5 ? 6 : m;
-
-    let cSvg = `<svg viewBox="0 0 380 96" role="img" aria-label="5-token chain verification diagram">`;
-    // anchor + 5 nodes at x = 32, 92, 152, 212, 272, 332
-    const cx = [32, 92, 152, 212, 272, 332];
-    for (let i = 0; i < 5; i++) {
-      const active = cStates[i] === "ok";
-      cSvg += `<line x1="${cx[i]+24}" y1="48" x2="${cx[i+1]-24}" y2="48" stroke="${active ? 'var(--accent)' : 'var(--line)'}" stroke-width="${active ? 2.2 : 1.5}"/>`;
-    }
-    cSvg += drawNode(cx[0], 48, "ret", "anchor");
-    for (let i = 0; i < 5; i++) cSvg += drawNode(cx[i+1], 48, chainToks[i], cStates[i]);
-    cSvg += `<text x="32" y="86" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--muted)">anchor</text>`;
-    for (let i = 0; i < 5; i++) {
-      cSvg += `<text x="${cx[i+1]}" y="86" text-anchor="middle" font-family="var(--mono)" font-size="10" fill="var(--muted)">#${i+1}</text>`;
-    }
-    cSvg += `</svg>`;
-    chainSvg.innerHTML = cSvg;
-
-    // Tree states: anchor -> #1("1") -> top #2("+"), #3("n") ; bot #2("\n"), #3("def")
-    let t1, top2, top3, bot2, bot3, tEmitted;
-    if (m === 1) {
-      t1 = "miss"; top2 = "dead"; top3 = "dead"; bot2 = "dead"; bot3 = "dead"; tEmitted = 1;
-    } else if (m === 2) {
-      t1 = "ok"; top2 = "miss"; top3 = "dead"; bot2 = "ok"; bot3 = "ok"; tEmitted = 4;
-    } else if (m === 3) {
-      t1 = "ok"; top2 = "ok"; top3 = "miss"; bot2 = "dead"; bot3 = "dead"; tEmitted = 3;
-    } else {
-      t1 = "ok"; top2 = "ok"; top3 = "ok"; bot2 = "dead"; bot3 = "dead"; tEmitted = 4;
-    }
-
-    let tSvg = `<svg viewBox="0 0 380 96" role="img" aria-label="5-node tree verification diagram">`;
-    // edges
-    const e1 = t1 === "ok";
-    const eTop2 = top2 === "ok";
-    const eTop3 = top3 === "ok";
-    const eBot2 = bot2 === "ok";
-    const eBot3 = bot3 === "ok";
-    tSvg += `<line x1="62" y1="48" x2="106" y2="48" stroke="${e1 ? 'var(--accent)' : 'var(--line)'}" stroke-width="${e1 ? 2.2 : 1.5}"/>`;
-    tSvg += `<path d="M 154 44 L 200 24" fill="none" stroke="${eTop2 ? 'var(--accent)' : 'var(--line)'}" stroke-width="${eTop2 ? 2.2 : 1.5}"/>`;
-    tSvg += `<line x1="248" y1="24" x2="296" y2="24" stroke="${eTop3 ? 'var(--accent)' : 'var(--line)'}" stroke-width="${eTop3 ? 2.2 : 1.5}"/>`;
-    tSvg += `<path d="M 154 52 L 200 72" fill="none" stroke="${eBot2 ? 'var(--accent)' : 'var(--line)'}" stroke-width="${eBot2 ? 2.2 : 1.5}"/>`;
-    tSvg += `<line x1="248" y1="72" x2="296" y2="72" stroke="${eBot3 ? 'var(--accent)' : 'var(--line)'}" stroke-width="${eBot3 ? 2.2 : 1.5}"/>`;
-    tSvg += drawNode(38, 48, "ret", "anchor");
-    tSvg += drawNode(130, 48, mainSub[0], t1);
-    tSvg += drawNode(224, 24, mainSub[1], top2);
-    tSvg += drawNode(320, 24, mainSub[2], top3);
-    tSvg += drawNode(224, 72, forkSub[0], bot2);
-    tSvg += drawNode(320, 72, forkSub[1], bot3);
-    tSvg += `</svg>`;
-    treeSvg.innerHTML = tSvg;
-
-    chainBadge.textContent = `${cEmitted} token${cEmitted > 1 ? "s" : ""} emitted`;
-    treeBadge.textContent  = `${tEmitted} token${tEmitted > 1 ? "s" : ""} emitted`;
-    chainBadge.className = "badge " + (cEmitted >= tEmitted ? "good" : "warn");
-    treeBadge.className  = "badge " + (tEmitted >= cEmitted ? "good" : "warn");
-
-    const notes = {
-      1: [
-        "Immediate miss at #1: Qwen discards all 4 trailing tokens and emits 1 corrected token.",
-        "Immediate miss at #1 before the fork: neither branch is reached, so both shapes tie at 1 token."
-      ],
-      2: [
-        "Miss at #2 kills slots #3–#5 immediately. Qwen accepts #1 and outputs its own #2 (2 tokens total).",
-        "Branch rescues the round! Qwen skips the wrong top branch, accepts the lower fork (#2–#3), and adds a bonus 4th token."
-      ],
-      3: [
-        "Matches #1–#2, misses #3, and discards #4–#5. Emits 3 tokens.",
-        "Matches #1–#2 along the top path, misses #3. Emits 3 tokens—same as the chain."
-      ],
-      4: [
-        "Matches #1–#3, misses #4, discards #5. Emits 4 tokens.",
-        "Matches all 3 tokens of the main path plus Qwen's 4th bonus token (4 tokens total)."
-      ],
-      5: [
-        "Full streak! All 5 guesses match plus Qwen's 6th bonus token (6 tokens in one pass)—depth wins.",
-        "Stopped at depth 3 because 2 slots went to an unused backup fork (4 tokens total). Depth wins on long streaks."
-      ]
-    };
-    chainFoot.textContent = notes[m][0];
-    treeFoot.textContent = notes[m][1];
-  }
-  missSlider.addEventListener("input", renderPlayground);
-  renderPlayground();
-
-  // --- Widget 2: Shapley Diverging Chart ---
-  const shapleyData = {
+(function () {
+  // --- Figure 1: Interactive Shapley diverging chart ---
+  const shData = {
     a100: {
-      cap: "Unseen A100 suite (192 official prompts, 1,920/1,920 exact token matches). On MT-Bench, extending unbranched chains past 15 slows every prose category (−15.9%), while branching supplies +115.9% of net savings.",
+      cap: "<b>Figure 1:</b> Two-factor Shapley split of GPU time saved from Chain 15 to Tree 31 on 192 unseen A100 prompts (1,920/1,920 exact matches). Math splits nearly evenly between depth and branches, code leans heavily on branching, and extending unbranched chains past 15 slows MT-Bench chat (−15.9%).",
       rows: [
-        { name: "GSM8K test", sub: "96 prompts · 7.73× best", depth: 48.7, branch: 51.3 },
-        { name: "HumanEval",  sub: "48 prompts · 4.70× best", depth: 18.6, branch: 81.4 },
-        { name: "MT-Bench",   sub: "48 prompts · 3.26× best", depth: -15.9, branch: 115.9 }
+        { name: "GSM8K test", sub: "96 prompts · 7.73×", d: 48.7, b: 51.3 },
+        { name: "HumanEval",  sub: "48 prompts · 4.70×", d: 18.6, b: 81.4 },
+        { name: "MT-Bench",   sub: "48 prompts · 3.26×", d: -15.9, b: 115.9 }
       ]
     },
     l40s: {
-      cap: "L40S development suite (54 prompts, 100% exact matches). Structured GSM8K math favors depth (67.1%), whereas the diverse 10-benchmark mix relies overwhelmingly on backup branches (85.5%).",
+      cap: "<b>Figure 1 (L40S dev):</b> On the 54-prompt L40S development suites, structured GSM8K math favors depth (67.1%) while the diverse 10-benchmark panel relies mostly on backup branches (85.5%).",
       rows: [
-        { name: "GSM8K dev",       sub: "24 questions · 11.29× best", depth: 67.1, branch: 32.9 },
-        { name: "10-task mixed",   sub: "30 prompts · 5.64× best",    depth: 14.5, branch: 85.5 }
+        { name: "GSM8K dev",     sub: "24 questions · 11.29×", d: 67.1, b: 32.9 },
+        { name: "10-task mixed", sub: "30 prompts · 5.64×",    d: 14.5, b: 85.5 }
       ]
     }
   };
-  const shapleyList = document.getElementById("shapleyList");
-  const shapleyCap = document.getElementById("shapleyCap");
+  const shList = document.getElementById("shList");
+  const shCap = document.getElementById("shCap");
   const tabA100 = document.getElementById("tabA100");
   const tabL40S = document.getElementById("tabL40S");
 
   function renderShapley(key) {
     tabA100.setAttribute("aria-pressed", String(key === "a100"));
     tabL40S.setAttribute("aria-pressed", String(key === "l40s"));
-    const d = shapleyData[key];
-    // scale spans [-25, 125] -> range = 150, zero sits at 25/150 = 16.67%
-    const minV = -25, span = 150;
-    const toPct = v => ((v - minV) / span) * 100;
-    const zeroPct = toPct(0);
-
-    shapleyList.innerHTML = d.rows.map(r => {
-      let depthBar = "", branchBar = "";
-      if (r.depth >= 0) {
-        const dl = zeroPct;
-        const dw = (r.depth / span) * 100;
-        const bl = dl + dw;
-        const bw = (r.branch / span) * 100;
-        depthBar  = `<div class="seg depth" style="left:${dl}%;width:${dw}%">${r.depth >= 14 ? r.depth.toFixed(1) + "%" : ""}</div>`;
-        branchBar = `<div class="seg branch" style="left:${bl}%;width:${bw}%">${r.branch.toFixed(1)}%</div>`;
+    const minV = -25, span = 150, zeroPct = (25 / span) * 100;
+    shList.innerHTML = shData[key].rows.map(r => {
+      let dBar, bBar;
+      if (r.d >= 0) {
+        const dw = (r.d / span) * 100;
+        const bw = (r.b / span) * 100;
+        dBar = `<div class="sh-seg d" style="left:${zeroPct}%;width:${dw}%">${r.d >= 14 ? r.d.toFixed(1) + "%" : ""}</div>`;
+        bBar = `<div class="sh-seg b" style="left:${zeroPct + dw}%;width:${bw}%">${r.b.toFixed(1)}%</div>`;
       } else {
-        const dw = (Math.abs(r.depth) / span) * 100;
-        const dl = zeroPct - dw;
-        const bl = zeroPct;
-        const bw = (r.branch / span) * 100;
-        depthBar  = `<div class="seg neg" style="left:${dl}%;width:${dw}%">${r.depth.toFixed(1)}%</div>`;
-        branchBar = `<div class="seg branch" style="left:${bl}%;width:${bw}%">+${r.branch.toFixed(1)}%</div>`;
+        const dw = (Math.abs(r.d) / span) * 100;
+        const bw = (r.b / span) * 100;
+        dBar = `<div class="sh-seg n" style="left:${zeroPct - dw}%;width:${dw}%">${r.d.toFixed(1)}%</div>`;
+        bBar = `<div class="sh-seg b" style="left:${zeroPct}%;width:${bw}%">+${r.b.toFixed(1)}%</div>`;
       }
       return `
-        <div class="s-row">
-          <div class="s-lbl"><b>${r.name}</b><span>${r.sub}</span></div>
-          <div class="div-track">
-            <div class="zero-line" style="left:${zeroPct}%"></div>
-            ${depthBar}${branchBar}
-          </div>
-          <div class="s-val"><strong>D ${r.depth > 0 ? "+" : ""}${r.depth.toFixed(1)}%</strong><br>B +${r.branch.toFixed(1)}%</div>
+        <div class="sh-row">
+          <div class="sh-name"><b>${r.name}</b><span>${r.sub}</span></div>
+          <div class="sh-track"><div class="sh-zero" style="left:${zeroPct}%"></div>${dBar}${bBar}</div>
+          <div class="sh-nums">D ${r.d > 0 ? "+" : ""}${r.d.toFixed(1)}%<br>B +${r.b.toFixed(1)}%</div>
         </div>
       `;
     }).join("");
-    shapleyCap.textContent = d.cap;
+    shCap.innerHTML = shData[key].cap;
   }
   tabA100.addEventListener("click", () => renderShapley("a100"));
   tabL40S.addEventListener("click", () => renderShapley("l40s"));
   renderShapley("a100");
 
-  // --- Widget 3: Concurrency Crossover ---
-  const concData = {
-    a6000: {
-      max: 700,
-      groups: [
-        {
-          title: "Single request (C = 1) · DSpine",
-          tag: "Tree wins (+28%)",
-          bars: [
-            { lbl: "Qwen AR",  cls: "ar",  val: 43.5,  txt: "44 tok/s" },
-            { lbl: "Chain 15", cls: "c15", val: 345.1, txt: "345 tok/s" },
-            { lbl: "Tree 31",  cls: "t31", val: 442.6, txt: "443 tok/s", win: true }
-          ]
-        },
-        {
-          title: "Four concurrent requests (C = 4) · DSpine",
-          tag: "Chain 15 edges ahead",
-          bars: [
-            { lbl: "Qwen AR",  cls: "ar",  val: 144.6, txt: "145 tok/s" },
-            { lbl: "Chain 15", cls: "c15", val: 663.3, txt: "663 tok/s", win: true },
-            { lbl: "Tree 31",  cls: "t31", val: 648.7, txt: "649 tok/s" }
-          ]
-        },
-        {
-          title: "Four concurrent requests (C = 4) · Compact",
-          tag: "Chain 7 edges ahead",
-          bars: [
-            { lbl: "Chain 7",  cls: "c15", val: 272.8, txt: "273 tok/s", win: true },
-            { lbl: "Tree 7",   cls: "t31", val: 241.8, txt: "242 tok/s" }
-          ]
-        }
-      ],
-      noteTitle: "Why chains overtake trees on RTX A6000",
-      noteBody: "At C = 1, verifying 32 rows sits comfortably in the memory-bound regime. At C = 4, Tree 31 verifies 128 tokens per pass—double Chain 15's 64 tokens. On RTX A6000's ~768 GB/s memory bus, that extra per-call latency cancels out the passes saved by branching for both DSpine and Compact.",
-      batchMath: "C = 1:  Tree = 32 tok/pass  (cheap)\nC = 4:  Chain 15 = 64 tok/pass\n        Tree 31  = 128 tok/pass (slower)"
-    },
+  // --- Figure 2: Interactive 5-Slot Chain vs Tree simulator ---
+  const missPos = document.getElementById("missPos");
+  const missLbl = document.getElementById("missLbl");
+  const cSvg = document.getElementById("cSvg");
+  const tSvg = document.getElementById("tSvg");
+  const cBadge = document.getElementById("cBadge");
+  const tBadge = document.getElementById("tBadge");
+  const cFoot = document.getElementById("cFoot");
+  const tFoot = document.getElementById("tFoot");
+
+  const chainToks = ["1", "+", "n", "*", "2"];
+  const mainSub   = ["1", "+", "n"];
+  const forkSub   = ["\\n", "def"];
+
+  function nodeSvg(x, y, txt, st) {
+    const map = {
+      anchor: { fill: "#ffffff", stroke: "#666666", text: "#222222", dash: "" },
+      ok:     { fill: "#dbece2", stroke: "#118659", text: "#118659", dash: "" },
+      miss:   { fill: "#ffedd5", stroke: "#c2410c", text: "#c2410c", dash: "4 2" },
+      dead:   { fill: "#f2f4f3", stroke: "#cfd8d3", text: "#777777", dash: "" }
+    }[st];
+    return `
+      <rect x="${x-22}" y="${y-14}" width="44" height="28" rx="5"
+        fill="${map.fill}" stroke="${map.stroke}" stroke-width="1.5"
+        ${map.dash ? `stroke-dasharray="${map.dash}"` : ""}/>
+      <text x="${x}" y="${y+4.5}" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600" fill="${map.text}">${txt}</text>
+    `;
+  }
+
+  function renderSim() {
+    const m = parseInt(missPos.value, 10);
+    const lbls = {
+      1: "Position 1 (immediate miss)",
+      2: "Position 2 (early fork)",
+      3: "Position 3 (mid-path)",
+      4: "Position 4 (late miss)",
+      5: "No miss (full streak)"
+    };
+    missLbl.textContent = lbls[m];
+
+    const cSt = chainToks.map((_, i) => (m === 5 || i + 1 < m) ? "ok" : (i + 1 === m ? "miss" : "dead"));
+    const cOut = m === 5 ? 6 : m;
+    const xs = [28, 82, 136, 190, 244, 298];
+    let cs = `<svg viewBox="0 0 330 88" role="img" aria-label="Chain verification">`;
+    for (let i = 0; i < 5; i++) {
+      const ok = cSt[i] === "ok";
+      cs += `<line x1="${xs[i]+22}" y1="44" x2="${xs[i+1]-22}" y2="44" stroke="${ok ? '#118659' : '#cfd8d3'}" stroke-width="${ok ? 2.2 : 1.4}"/>`;
+    }
+    cs += nodeSvg(xs[0], 44, "ret", "anchor");
+    for (let i = 0; i < 5; i++) cs += nodeSvg(xs[i+1], 44, chainToks[i], cSt[i]);
+    cs += `<text x="28" y="80" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#555">anchor</text>`;
+    for (let i = 0; i < 5; i++) cs += `<text x="${xs[i+1]}" y="80" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="9.5" fill="#555">#${i+1}</text>`;
+    cs += `</svg>`;
+    cSvg.innerHTML = cs;
+
+    let t1, top2, top3, bot2, bot3, tOut;
+    if (m === 1) { t1 = "miss"; top2 = top3 = bot2 = bot3 = "dead"; tOut = 1; }
+    else if (m === 2) { t1 = "ok"; top2 = "miss"; top3 = "dead"; bot2 = "ok"; bot3 = "ok"; tOut = 4; }
+    else if (m === 3) { t1 = "ok"; top2 = "ok"; top3 = "miss"; bot2 = bot3 = "dead"; tOut = 3; }
+    else { t1 = "ok"; top2 = "ok"; top3 = "ok"; bot2 = bot3 = "dead"; tOut = 4; }
+
+    let ts = `<svg viewBox="0 0 330 88" role="img" aria-label="Tree verification">`;
+    ts += `<line x1="56" y1="44" x2="94" y2="44" stroke="${t1==='ok'?'#118659':'#cfd8d3'}" stroke-width="${t1==='ok'?2.2:1.4}"/>`;
+    ts += `<path d="M 138 40 L 180 22" fill="none" stroke="${top2==='ok'?'#118659':'#cfd8d3'}" stroke-width="${top2==='ok'?2.2:1.4}"/>`;
+    ts += `<line x1="224" y1="22" x2="264" y2="22" stroke="${top3==='ok'?'#118659':'#cfd8d3'}" stroke-width="${top3==='ok'?2.2:1.4}"/>`;
+    ts += `<path d="M 138 48 L 180 66" fill="none" stroke="${bot2==='ok'?'#118659':'#cfd8d3'}" stroke-width="${bot2==='ok'?2.2:1.4}"/>`;
+    ts += `<line x1="224" y1="66" x2="264" y2="66" stroke="${bot3==='ok'?'#118659':'#cfd8d3'}" stroke-width="${bot3==='ok'?2.2:1.4}"/>`;
+    ts += nodeSvg(34, 44, "ret", "anchor");
+    ts += nodeSvg(116, 44, mainSub[0], t1);
+    ts += nodeSvg(202, 22, mainSub[1], top2);
+    ts += nodeSvg(286, 22, mainSub[2], top3);
+    ts += nodeSvg(202, 66, forkSub[0], bot2);
+    ts += nodeSvg(286, 66, forkSub[1], bot3);
+    ts += `</svg>`;
+    tSvg.innerHTML = ts;
+
+    cBadge.textContent = `${cOut} emitted`;
+    tBadge.textContent = `${tOut} emitted`;
+    cBadge.className = "pill" + (cOut >= tOut ? "" : " orange");
+    tBadge.className = "pill" + (tOut >= cOut ? "" : " orange");
+
+    const notes = {
+      1: ["Immediate miss at #1 drops #2–#5. Qwen returns 1 corrected token.", "Miss occurs before the fork, so neither branch helps (1 token)."],
+      2: ["Miss at #2 drops #3–#5 immediately. Only 2 tokens survive.", "The backup branch catches the fork, confirming 3 tokens + Qwen's 4th."],
+      3: ["Matches #1–#2, misses #3, drops #4–#5 (3 tokens).", "Matches #1–#2 on the top branch and stops at #3 (3 tokens)."],
+      4: ["Matches #1–#3, misses #4, drops #5 (4 tokens).", "Matches all 3 main-branch tokens plus Qwen's 4th bonus token (4 tokens)."],
+      5: ["All 5 guesses match plus Qwen's 6th bonus token (6 tokens)—depth wins.", "Caps out at depth 3 because 2 slots went to an unused backup fork (4 tokens)."]
+    };
+    cFoot.textContent = notes[m][0];
+    tFoot.textContent = notes[m][1];
+  }
+  missPos.addEventListener("input", renderSim);
+  renderSim();
+
+  // --- Figure 3: Concurrency crossover ---
+  const cData = {
     a100: {
       max: 1000,
       groups: [
         {
-          title: "Single request (C = 1) · Unseen GSM8K",
+          h: "Single request (C = 1)",
           tag: "Tree 31 wins (7.99×)",
-          bars: [
-            { lbl: "Qwen AR",  cls: "ar",  val: 74.7,  txt: "75 tok/s" },
-            { lbl: "Chain 15", cls: "c15", val: 485.9, txt: "486 tok/s" },
-            { lbl: "Chain 31", cls: "c31", val: 533.5, txt: "533 tok/s" },
-            { lbl: "Tree 31",  cls: "t31", val: 596.2, txt: "596 tok/s", win: true }
+          rows: [
+            { l: "Qwen AR",  c: "ar",  v: 74.7,  t: "75 tok/s" },
+            { l: "Chain 15", c: "c15", v: 485.9, t: "486 tok/s" },
+            { l: "Chain 31", c: "c31", v: 533.5, t: "533 tok/s" },
+            { l: "Tree 31",  c: "t31", v: 596.2, t: "596 tok/s", w: true }
           ]
         },
         {
-          title: "Grouped four-slot (6 × 4)",
+          h: "Grouped four-slot (6 × 4)",
           tag: "Tree 31 wins (4.41×)",
-          bars: [
-            { lbl: "Qwen AR",  cls: "ar",  val: 201.4, txt: "201 tok/s" },
-            { lbl: "Chain 15", cls: "c15", val: 806.7, txt: "807 tok/s" },
-            { lbl: "Chain 31", cls: "c31", val: 807.6, txt: "808 tok/s" },
-            { lbl: "Tree 31",  cls: "t31", val: 887.4, txt: "887 tok/s", win: true }
+          rows: [
+            { l: "Qwen AR",  c: "ar",  v: 201.4, t: "201 tok/s" },
+            { l: "Chain 15", c: "c15", v: 806.7, t: "807 tok/s" },
+            { l: "Chain 31", c: "c31", v: 807.6, t: "808 tok/s" },
+            { l: "Tree 31",  c: "t31", v: 887.4, t: "887 tok/s", w: true }
           ]
         },
         {
-          title: "Continuous burst refill (1 × 24)",
+          h: "Burst refill (1 × 24, four active slots)",
           tag: "Tree 31 wins; Chain 31 trails Chain 15",
-          bars: [
-            { lbl: "Qwen AR",  cls: "ar",  val: 247.4, txt: "247 tok/s" },
-            { lbl: "Chain 15", cls: "c15", val: 883.9, txt: "884 tok/s" },
-            { lbl: "Chain 31", cls: "c31", val: 864.6, txt: "865 tok/s" },
-            { lbl: "Tree 31",  cls: "t31", val: 954.0, txt: "954 tok/s", win: true }
+          rows: [
+            { l: "Qwen AR",  c: "ar",  v: 247.4, t: "247 tok/s" },
+            { l: "Chain 15", c: "c15", v: 883.9, t: "884 tok/s" },
+            { l: "Chain 31", c: "c31", v: 864.6, t: "865 tok/s" },
+            { l: "Tree 31",  c: "t31", v: 954.0, t: "954 tok/s", w: true }
           ]
         }
       ],
-      noteTitle: "Why Tree 31 stays ahead on A100",
-      noteBody: "With roughly twice the memory bandwidth of RTX A6000, A100 absorbs 128-token verification batches cleanly enough that Tree 31 leads across every arrival mode and lowers P95 latency. Meanwhile, Chain 31 loses to Chain 15 under burst refill—showing that wider batches only pay off when the extra rows carry backup branches.",
-      batchMath: "Refill (1×24) on A100:\n  Chain 15: 356 calls × 42.4 ms\n  Chain 31: 312 calls × 49.4 ms (slower)\n  Tree 31:  264 calls × 53.0 ms (fastest)"
+      explain: "<strong>Why Tree 31 holds on A100:</strong> Under burst refill, <code>Chain 15</code> needs 356 passes (42.4 ms/call), <code>Chain 31</code> cuts calls to 312 but pays 49.4 ms/call and finishes <em>slower</em>, whereas <code>Tree 31</code> cuts calls all the way to 264 (53.0 ms/call)—easily clearing the per-call tax and reducing P95 finish time from 7.36 s to 6.85 s."
+    },
+    a6000: {
+      max: 700,
+      groups: [
+        {
+          h: "Single request (C = 1) · DSpine",
+          tag: "Tree 31 leads (+28%)",
+          rows: [
+            { l: "Qwen AR",  c: "ar",  v: 43.5,  t: "44 tok/s" },
+            { l: "Chain 15", c: "c15", v: 345.1, t: "345 tok/s" },
+            { l: "Tree 31",  c: "t31", v: 442.6, t: "443 tok/s", w: true }
+          ]
+        },
+        {
+          h: "Four concurrent requests (C = 4) · DSpine",
+          tag: "Chain 15 edges ahead",
+          rows: [
+            { l: "Qwen AR",  c: "ar",  v: 144.6, t: "145 tok/s" },
+            { l: "Chain 15", c: "c15", v: 663.3, t: "663 tok/s", w: true },
+            { l: "Tree 31",  c: "t31", v: 648.7, t: "649 tok/s" }
+          ]
+        },
+        {
+          h: "Four concurrent requests (C = 4) · Compact",
+          tag: "Chain 7 edges ahead",
+          rows: [
+            { l: "Chain 7",  c: "c15", v: 272.8, t: "273 tok/s", w: true },
+            { l: "Tree 7",   c: "t31", v: 241.8, t: "242 tok/s" }
+          ]
+        }
+      ],
+      explain: "<strong>Why narrow chains edge ahead on RTX A6000:</strong> At four requests, verifying 32 rows per request processes 128 tokens at once (vs. 64 for <code>Chain 15</code>). On RTX A6000's ~768 GB/s memory bus, that extra per-call latency outweighs the passes saved by branching for both DSpine and Compact."
     }
   };
-
   const concBars = document.getElementById("concBars");
-  const hwNote = document.getElementById("hwNote");
-  const tabA6000 = document.getElementById("tabA6000");
+  const concExplain = document.getElementById("concExplain");
   const tabA100Hw = document.getElementById("tabA100Hw");
+  const tabA6000 = document.getElementById("tabA6000");
 
   function renderConc(key) {
-    tabA6000.setAttribute("aria-pressed", String(key === "a6000"));
     tabA100Hw.setAttribute("aria-pressed", String(key === "a100"));
-    const d = concData[key];
+    tabA6000.setAttribute("aria-pressed", String(key === "a6000"));
+    const d = cData[key];
     concBars.innerHTML = d.groups.map(g => `
-      <div class="b-group">
-        <div class="b-ghead"><b>${g.title}</b><span>${g.tag}</span></div>
-        ${g.bars.map(b => `
-          <div class="b-line">
-            <span>${b.lbl}</span>
-            <div class="b-track"><div class="b-fill ${b.cls}" style="width:${(b.val / d.max) * 100}%"></div></div>
-            <span class="b-num ${b.win ? "win" : ""}">${b.txt}</span>
+      <div class="cg">
+        <div class="cg-h"><b>${g.h}</b><span>${g.tag}</span></div>
+        ${g.rows.map(r => `
+          <div class="cb-row">
+            <span>${r.l}</span>
+            <div class="cb-track"><div class="cb-fill ${r.c}" style="width:${(r.v / d.max) * 100}%"></div></div>
+            <span class="cb-val ${r.w ? 'win' : ''}">${r.t}</span>
           </div>
         `).join("")}
       </div>
     `).join("");
-    hwNote.innerHTML = `
-      <h4>${d.noteTitle}</h4>
-      <p>${d.noteBody}</p>
-      <pre class="batch-math" style="margin:0;white-space:pre-wrap">${d.batchMath}</pre>
-    `;
+    concExplain.innerHTML = d.explain;
   }
-  tabA6000.addEventListener("click", () => renderConc("a6000"));
   tabA100Hw.addEventListener("click", () => renderConc("a100"));
+  tabA6000.addEventListener("click", () => renderConc("a6000"));
   renderConc("a100");
+
+  // --- Copy BibTeX ---
+  document.querySelectorAll(".copy-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const target = document.getElementById(btn.getAttribute("data-copy"));
+      if (!target) return;
+      navigator.clipboard.writeText(target.textContent).then(() => {
+        btn.textContent = "Copied";
+        setTimeout(() => { btn.textContent = "Copy"; }, 1400);
+      });
+    });
+  });
 })();
 </script>
 </body>
