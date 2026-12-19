@@ -599,9 +599,9 @@ footer.post-footer .col {
 
 <header class="title-band">
   <div class="col">
-    <p class="title-kicker">Golem &amp; Compact:</p>
+    <p class="title-kicker">Golem &amp; Compact</p>
     <h1>Depth vs. Branching in Speculative Decoding</h1>
-    <p class="lede">When verifying 32 candidate tokens costs barely more than verifying one, where should those extra slots actually go?</p>
+    <p class="lede">We hold Qwen3-8B and drafter weights fixed to separate looking farther ahead from keeping backup branches—across unseen benchmarks, a 68M drafter trained from scratch, and concurrent GPU serving.</p>
   </div>
 </header>
 
@@ -637,52 +637,56 @@ footer.post-footer .col {
 <article>
   <div class="col">
 
+    <p class="block-note" style="margin-top:0">The full 6-page IEEE report (with extended ablations) is available <a href="https://github.com/einnuian/inference-optimization/blob/main/deliverables/Team34_HPML_Final_Report.pdf" target="_blank" rel="noopener">as a PDF here</a>. You can find our controlled verifier, Triton tree search, Compact training code, and all raw measurement logs on <a href="https://github.com/einnuian/inference-optimization" target="_blank" rel="noopener">GitHub</a>.</p>
+
     <div class="tldr">
-      <span class="tldr-label">TL;DR</span>
-      <p>Single-request decoding on an 8B model is memory-bandwidth bound, so checking 32 speculative tokens takes almost the same time as checking one. That flat cost hides a real choice: under a fixed verification budget, should you spend extra slots looking farther ahead in a single chain, or keeping backup branches for early mistakes?</p>
-      <p>We hold <code>Qwen3-8B</code> and frozen <code>DSpine</code> weights constant and isolate depth from branching using <strong>Golem</strong>, a controlled verifier and best-first tree search that stretches DSpine from 15 to 31 positions without retraining. Every run matches greedy serial Qwen token for token.</p>
-      <p>Three patterns show up cleanly across L40S, RTX A6000, and 192 unseen prompts on A100: (1) math rewards both depth and branching, code relies mostly on branching, and extending unbranched chains past 15 actually <em>slows down</em> open-ended chat; (2) the same search transfers with zero retraining to <strong>Compact</strong>, a 68M drafter we train from scratch; and (3) under four concurrent requests, GPU memory bandwidth decides the winner—chains edge ahead on RTX A6000, while a 31-node tree stays fastest across every load on A100.</p>
+      <span class="tldr-label">tl;dr</span>
+      <p>We study a simple question in speculative decoding that usually gets buried under architecture changes: once a single GPU pass can check 32 candidate tokens for nearly the price of 1, should you spend those extra verification slots extending one deeper chain or hedging with backup branches?</p>
+      <p>We introduce <strong>Golem</strong>, a controlled verifier and best-first tree search that stretches frozen <code>DSpine</code> from 15 to 31 positions with zero retraining, alongside <strong>Compact</strong>, a 68M-parameter drafter we train from scratch with the same conditional interface. Holding model weights constant lets us isolate draft geometry cleanly while keeping every single output token identical to greedy <code>Qwen3-8B</code>.</p>
+      <p>Across L40S benchmarks and 192 unseen A100 prompts, we find that depth and branching contribute evenly on math (up to <strong>11.3×</strong> on L40S and <strong>7.7×</strong> on A100), branching drives code, and stretching an unbranched chain past 15 actually <em>slows down</em> open-ended chat. The same tree search transfers directly to Compact (<strong>2.64× → 3.51×</strong> on RTX A6000) without retraining. Finally, serving four requests at once exposes a clear hardware boundary: narrow chains edge ahead on RTX A6000 once wider batches slow verification, whereas A100's higher memory bandwidth keeps <code>Tree 31</code> fastest across single, grouped, and burst loads.</p>
     </div>
 
     <div class="summary-strip" aria-label="Three main findings">
       <div class="s-card">
-        <span class="s-kicker">Tasks</span>
-        <p class="s-q">Where do gains come from on 192 unseen A100 prompts?</p>
+        <span class="s-kicker">Unseen A100</span>
+        <p class="s-q">Branching share of GPU time saved on GSM8K, HumanEval, and MT-Bench</p>
         <div class="s-big">51% / 81% / 116%</div>
-        <span class="s-sub">Branching share on GSM8K, HumanEval, and MT-Bench (depth hurts chat: −15.9%)</span>
+        <span class="s-sub">Extending unbranched chains past 15 hurts open-ended chat (−15.9% depth share)</span>
       </div>
       <div class="s-card">
-        <span class="s-kicker">Transfer</span>
-        <p class="s-q">Does tree search carry over to a 68M drafter trained from scratch?</p>
+        <span class="s-kicker">Compact (68M)</span>
+        <p class="s-q">Tree search + lookup on a tiny drafter trained from scratch</p>
         <div class="s-big">2.64× → 3.51×</div>
-        <span class="s-sub">Compact on RTX A6000 with zero retraining, using half the early training memory of local DSpine</span>
+        <span class="s-sub">Zero retraining on RTX A6000, using half the early training time and memory of local DSpine</span>
       </div>
       <div class="s-card">
-        <span class="s-kicker">Concurrency</span>
-        <p class="s-q">Do trees still beat narrow chains when four requests share a GPU?</p>
+        <span class="s-kicker">Concurrency (C = 4)</span>
+        <p class="s-q">Which shape finishes first when four requests share a GPU?</p>
         <div class="s-big">A6000: Chain · A100: Tree</div>
-        <span class="s-sub">Doubling memory bandwidth keeps <code>Tree 31</code> ahead across single, grouped, and burst loads</span>
+        <span class="s-sub">Higher memory bandwidth keeps <code>Tree 31</code> fastest across single, grouped, and burst refill</span>
       </div>
     </div>
 
-    <p>If you profile greedy decoding on an 8-billion-parameter model like <code>Qwen3-8B</code>, almost the entire step goes to streaming ~16 GB of weights out of HBM. When we traced a single call on an NVIDIA L4, checking 32 tokens took only 4.6% longer than checking one (71.0 ms vs. 67.9 ms), and timing sweeps on L40 and RTX A6000 showed the same flat curve.</p>
-    <p>Speculative decoding uses that slack by letting a small drafter guess ahead and checking the guesses together in one pass. Parallel drafters such as Tencent's <code>DSpine</code> go a step further: they score many future slots in one forward pass and apply a small transition layer that tells you how choosing one token shifts the odds of the next.</p>
-    <p>Yet in standard serving, those parallel predictions are still collapsed into one fixed 15-token chain. And in the literature, papers usually alter drafter weights, training corpora, draft horizons, and tree builders together—leaving it unclear whether a speedup came from deeper guessing or from backup branches. In this post, we hold the weights completely fixed and ask where extra verification slots actually pay off.</p>
+    <h2>Prelude: Why is the speculative-decoding story so murky?</h2>
+    <p>Everyone who works on LLM inference knows the basic bandwidth argument for speculative decoding: generating one token on an 8B model spends almost the entire step pulling ~16 GB of weights out of HBM, leaving the tensor cores mostly idle. Our own NVIDIA L4 operator trace confirmed how extreme that flatness is—checking 32 candidate tokens took only 4.6% longer than checking one (71.0 ms vs. 67.9 ms), and timing sweeps on L40 and RTX A6000 showed the exact same curve.</p>
+    <p>Where the literature gets messy is what comes next. Papers introduce a new parallel drafter, swap in a new distillation corpus, increase the draft length, and add a tree-verification heuristic all in the same paper. So when a method reports a 5× or 8× speedup, it is surprisingly hard to answer basic engineering questions: how much came from looking farther ahead vs. keeping backup paths? Does stretching the draft horizon ever backfire? And if checking 32 rows is "free" for one user, does that stay true once four requests hit the GPU at once?</p>
+    <p>The natural experiment is almost painfully obvious once you state it: <em>freeze the target model, freeze the drafter weights, and vary only the shape of the candidate tokens we hand to the verifier.</em> That controlled isolation is the backbone of Golem and Compact.</p>
 
-    <h2>Holding Weights Fixed: Depth vs. Branching</h2>
-    <p>To test depth and branching on equal footing, we built <strong>Golem</strong>, a controlled PyTorch verifier with a Triton best-first tree search. Two properties already sitting inside frozen <code>DSpine</code> weights make this clean:</p>
+    <h2>Golem: Separating Depth From Branching With Frozen Weights</h2>
+    <p>Parallel drafters like Tencent's <code>DSpine</code> predict multiple future positions in one forward pass and include a transition layer that scores how choosing token <code>u</code> shifts the odds of the next token <code>v</code>. Standard serving, however, still reads only 15 future slots and collapses them into a single greedy chain.</p>
+    <p>While digging into frozen <code>DSpine</code> weights, we noticed we didn't need to retrain anything to explore the full depth-vs-branching space:</p>
     <ul>
-      <li><strong>Free horizon extension:</strong> feeding 23 or 31 masked future positions into DSpine's attention block works out of the box with no weight updates and no change to the causal mask.</li>
-      <li><strong>Built-in branch scoring:</strong> keeping the top-16 candidates per slot and applying DSpine's transition layer scores every predecessor–successor pair in parallel. Because every conditional token probability is at most 1, extending a path can never make it more probable than its parent—so greedily picking the 31 highest-probability prefixes automatically forms a valid connected tree.</li>
+      <li><strong>Depth beyond 15 works out of the box.</strong> Passing 23 or 31 masked slots through the exact same frozen attention block gives useful predictions well past position 15 without touching a single weight or mask rule.</li>
+      <li><strong>Transition scores build optimal shortlist trees greedily.</strong> Keeping the top-16 candidates per slot and applying DSpine's transition layer scores every candidate edge in parallel. Because each conditional probability is at most 1, appending a token can never raise a path's probability above its parent's—so a Triton best-first search that pops the 31 highest-probability prefixes automatically yields a valid tree with no backtracking.</li>
     </ul>
-    <p>We pack those 31 candidate nodes plus the confirmed anchor into one 32-row target pass with a tree attention mask, verify every branch at once, and commit only tokens that match greedy <code>Qwen3-8B</code> exactly. That lets us run a clean 2×2 factorial over four shapes with identical weights: <code>Chain 15</code>, <code>Chain 31</code>, <code>Tree 15</code>, and <code>Tree 31</code>.</p>
+    <p>We pack those 31 candidate nodes plus the confirmed anchor into one 32-row forward pass of <code>Qwen3-8B</code> using a tree attention mask, check every branch simultaneously, and commit only tokens matching greedy serial decoding exactly. That gives us a clean 2×2 factorial over four shapes with identical weights: <code>Chain 15</code>, <code>Chain 31</code>, <code>Tree 15</code>, and <code>Tree 31</code>.</p>
 
     <div class="exp-head">
-      <span class="exp-num">Experiment 1</span>
-      <h3>How much comes from depth vs. branching across different tasks?</h3>
+      <span class="exp-num">Result #1</span>
+      <h3>Depth vs. Branching Splits Sharply by Task</h3>
     </div>
-    <p>We first ran the 2×2 factorial on an L40S over GSM8K math problems and a diverse ten-benchmark mix (math, code, chat, and summarization), and then repeated the exact same comparison out of sample on 192 unseen official prompts on an A100. Every speculative attempt matched serial <code>Qwen3-8B</code> token for token with zero drift.</p>
-    <p>To split the total GPU time saved from <code>Chain 15</code> to <code>Tree 31</code> fairly between depth and branching, we use a two-factor Shapley attribution: the depth share averages the benefit of doubling depth both without branches (<code>C15 → C31</code>) and with branches (<code>T15 → T31</code>), while the branching share averages adding branches at both depths.</p>
+    <p><strong>Setup &amp; attribution.</strong> We first ran the four-shape factorial on an L40S across GSM8K math problems and a ten-benchmark mix spanning math, code, chat, and news, and then ran the exact same five-arm comparison (including serial AR) out of sample on <strong>192 unseen official prompts</strong> on an NVIDIA A100. Every controlled attempt matched serial <code>Qwen3-8B</code> token for token with zero repeat drift.</p>
+    <p>To divide the total GPU time saved from <code>Chain 15</code> to <code>Tree 31</code> fairly between depth and branching, we apply a two-factor Shapley split: the depth share averages doubling horizon both without branches (<code>C15 → C31</code>) and with branches (<code>T15 → T31</code>), while the branching share averages adding backup branches at both horizons.</p>
 
     <figure class="fig">
       <div class="fig-frame">
@@ -763,11 +767,11 @@ footer.post-footer .col {
     </div>
 
     <div class="exp-head">
-      <span class="exp-num">Experiment 2</span>
-      <h3>Why do deeper chains actually slow down open-ended chat?</h3>
+      <span class="exp-num">Result #2</span>
+      <h3>Longer Unbranched Chains Actually Slow Down Chat</h3>
     </div>
-    <p>Look at the highlighted MT-Bench row above: stretching an unbranched chain from 15 to 31 positions drops speedup from <strong>2.80× down to 2.70×</strong>. Breaking MT-Bench down by category, <code>Chain 31</code> slows down every prose category (writing, roleplay, humanities, extraction, reasoning) and only helps on math.</p>
-    <p>The reason comes down to a harsh rule of greedy speculative decoding: <strong>one wrong guess invalidates every token after it.</strong> On free-form prose, the drafter typically disagrees with Qwen around token 4 or 5. Appending sixteen more unbranched tail tokens past slot 15 forces the drafter and verifier to process rows that almost never get reached—paying extra per-call latency while saving virtually zero verifier passes. Spending those same slots on backup branches instead recovers the loss and lifts MT-Bench to <strong>3.26×</strong>.</p>
+    <p>What surprised us most sits right in the highlighted MT-Bench row above: stretching a bare chain from 15 to 31 positions drops throughput from <strong>2.80× down to 2.70×</strong>. Looking category by category, <code>Chain 31</code> slows down every prose category (writing, roleplay, humanities, extraction, reasoning) and helps only on math.</p>
+    <p>In hindsight, the mechanics are simple: under greedy verification, <strong>one early mistake throws away every token behind it.</strong> On free-form chat, the drafter rarely matches Qwen past token 4 or 5. Appending sixteen unbranched tail tokens past slot 15 forces the GPU to score and verify rows that almost never get reached, raising per-call time without saving verifier calls. Spending those same rows on backup branches instead recovers the loss completely and brings MT-Bench up to <strong>3.26×</strong>.</p>
 
     <figure class="fig">
       <div class="fig-frame">
@@ -808,12 +812,12 @@ footer.post-footer .col {
       <p><strong>Practical note on metrics:</strong> Raw token acceptance rate points you in the wrong direction. On L40S math, <code>Chain 31</code> accepts a much smaller <em>fraction</em> of drafted tokens than <code>Chain 15</code> (47% vs. 78%), yet confirms more tokens per verifier pass (14.7 vs. 11.6) and finishes 18% faster. When extra verification rows are cheap, track confirmed tokens per call—not acceptance percentage.</p>
     </div>
 
-    <h2>Does Tree Search Transfer to a Small Drafter Trained From Scratch?</h2>
-    <p>Everything above used Tencent's pretrained <code>DSpine</code> checkpoint (~2.5 GB). We wanted to check whether Golem's tree-search gains depend on a large pretrained drafter, or whether they carry over immediately to a tiny drafter trained from scratch.</p>
+    <h2>Transferring to a Tiny Drafter Trained From Scratch</h2>
+    <p>Great—so holding Tencent's pretrained <code>DSpine</code> checkpoint (~2.5 GB) fixed gives a clean depth-vs-branching split. But a skeptical reader should immediately ask: <em>is this just a quirk of one large pretrained drafter, or does the same tree search transfer to a small model trained from scratch?</em></p>
 
     <div class="exp-head">
-      <span class="exp-num">Experiment 3</span>
-      <h3>Can a 68M drafter train quickly and inherit Golem's tree search?</h3>
+      <span class="exp-num">Result #3</span>
+      <h3>A 68M Drafter Trains Faster and Inherits Golem's Gains</h3>
     </div>
     <p>We built <strong>Compact</strong> (68.25M trainable parameters, ~137 MB in BF16—less than 1% the size of <code>Qwen3-8B</code>). Rather than duplicating a full transformer backbone, Compact pulls normalized hidden states from an early, middle, and late Qwen block over the recent prefix, runs two small mixer layers into seven future slots, and shares Qwen's frozen embedding table and output head. A rank-128 additive projection conditions each slot on the previous token, exposing the exact same pair-score interface as DSpine.</p>
     <p>On H100 training over Qwen responses to Open-PerfectBlend, Compact already passes <strong>2.33×</strong> chain speedup at its first evaluated checkpoint (1.57 GPU-h) and reaches <strong>2.64×</strong> by 2.30 GPU-h. On matched L40S batches (first 64 optimizer updates, identical data stream), Compact finishes in nearly half the elapsed GPU time (101 s vs. 199 s) and half the memory footprint (19.4 vs. 36.7 GiB) of local DSpine, while more than doubling greedy validation prefix matches (50 vs. 22).</p>
@@ -881,13 +885,13 @@ footer.post-footer .col {
       </div>
     </details>
 
-    <h2>What Happens Under Concurrent Serving?</h2>
-    <p>Everything so far assumed one active request on the GPU. When a single request runs, verifying 32 candidate rows still sits comfortably below the GPU's compute ridge point, so wider trees add barely any per-call cost. Once four requests run together, however, a 32-row tree asks Qwen to verify <strong>128 tokens in a single batch</strong> (4 × 32), double the 64 tokens of a 15-token chain (4 × 16).</p>
-    <p>Because every method produces the exact same output tokens, total speedup splits into two competing ratios: <code>(fewer target calls) × (relative time per call)</code>. A wider tree wins only while the calls it eliminates outweigh the extra batch time per call.</p>
+    <h2>Scaling Beyond One Request: Concurrency and GPU Bandwidth</h2>
+    <p>So far, everything we tested ran one request at a time, where checking 32 candidate rows still sits comfortably below the GPU's compute ridge point. What happens when four users hit the GPU simultaneously? Now a 32-row tree asks Qwen to verify <strong>128 tokens in one batched pass</strong> (4 × 32), compared with 64 tokens for a 15-token chain (4 × 16).</p>
+    <p>Because every method emits identical output tokens, exact-output speedup factors into two competing pieces: <code>(fewer target calls) × (relative time per call)</code>. A wider tree stays ahead only while the passes it eliminates outweigh the extra batch time per pass.</p>
 
     <div class="exp-head">
-      <span class="exp-num">Experiment 4</span>
-      <h3>Does the 31-node tree still beat a narrow chain at four concurrent requests?</h3>
+      <span class="exp-num">Result #4</span>
+      <h3>Under Concurrency, GPU Memory Bandwidth Flips the Outcome</h3>
     </div>
     <p>The answer depends on the GPU's memory bandwidth. On an RTX A6000 (~768 GB/s), moving from one request to four flips the winner: narrower chains (<code>Chain 15</code> for DSpine and <code>Chain 7</code> for Compact) finish ahead of 31-node trees because batched tree passes become slower enough to erase the call savings.</p>
     <p>Repeating the concurrent benchmark on an NVIDIA A100-SXM4 (~1,555 GB/s)—comparing <code>Chain 15</code>, <code>Chain 31</code>, and <code>Tree 31</code> directly on 24 unseen GSM8K test questions—reverses that outcome completely.</p>
